@@ -47,9 +47,9 @@ Inkova follows an **Open-Core** model. The core drawing toolkit is free and open
 | **⚡ Neon Fading Laser Pointer (`L`)** | 🔒 Pro | ✅ Included |
 | **🔦 Spotlight Stage Dimmer Beam (`F`)** | 🔒 Pro | ✅ Included |
 | **🔍 Floating 2x Loupe Zoom Lens (`Z`)** | 🔒 Pro | ✅ Included |
-| **🕶️ Live Frosted-Glass Redaction Blur (`X`)** | 🔒 Pro | ✅ Included |
+| **🕶️ On-Screen Opaque Redaction Mask (`X`)** | 🔒 Pro | ✅ Included |
 | **🔢 Auto-Incrementing Step Badges (`B`)** | 🔒 Pro | ✅ Included |
-| **🖥️ Multi-Display Live Switching** | 🔒 Pro | ✅ Included |
+| **🖥️ Multi-Display Live Switching** | ✅ Included | ✅ Included |
 | **Device Activations per License** | Unlimited | 3 Personal Machines |
 | **Commercial Presenter Rights** | Personal | Full Commercial |
 
@@ -59,7 +59,7 @@ Inkova follows an **Open-Core** model. The core drawing toolkit is free and open
 
 **Inkova** is an all-in-one desktop screen annotation, whiteboard, and presentation toolkit designed from first principles for software engineers, keynote speakers, educators, and live streamers. It bridges the gap between lightweight desktop pens (*Epic Pen, ppInk*) and professional presentation suites (*Microsoft ZoomIt, Presentify, CleanShot X*).
 
-At the core of Inkova is the **"Glass Layer"**: a zero-latency, full-screen transparent canvas overlay with OS-level click-through passthrough. You can seamlessly switch between drawing annotations over active code or slides and interacting directly with underlying applications, browser tabs, and desktop windows—with zero visual clutter.
+At the core of Inkova is the **"Glass Layer"**: a high-performance, full-screen transparent canvas overlay with OS-level click-through passthrough. You can seamlessly switch between drawing annotations over active code or slides and interacting directly with underlying applications, browser tabs, and desktop windows—with zero visual clutter.
 
 ---
 
@@ -76,7 +76,7 @@ At the core of Inkova is the **"Glass Layer"**: a zero-latency, full-screen tran
 
 ### 🎯 2. Zero-Footprint Radial Menu (`Tab`)
 * Hold **`Tab`** anywhere on screen to bloom a rapid 8-slice pie menu directly beneath your cursor.
-* Flick your pointer toward any primary tool (Pen, Highlighter, Laser, Arrow, Shapes, Blur, Spotlight) and release.
+* Flick your pointer toward any primary tool (Pen, Highlighter, Laser, Arrow, Rect, Circle, Step Badge, Eraser) and release.
 * Eliminates the need to constantly move your mouse back to a floating toolbar.
 
 ### 🪄 3. Procreate-Style "Hold-to-Snap" Vector Recognition
@@ -85,7 +85,7 @@ At the core of Inkova is the **"Glass Layer"**: a zero-latency, full-screen tran
 * Dynamic jitter tolerance preserves recognized vectors until deliberate repositioning.
 
 ### 🖊️ 4. Comprehensive Annotation & Drawing Suite
-* **🖊️ Pen (`P`):** High-DPI freehand drawing powered by real-time midpoint quadratic Bézier curve interpolation (silky smooth even on 144Hz+ displays).
+* **🖊️ Pen (`P`):** High-DPI freehand drawing powered by real-time midpoint quadratic Bézier curve interpolation.
 * **🖍️ Highlighter (`H`):** Translucent marker with off-screen compositing buffer, ensuring overlapping multi-pass strokes do not form dark compound alpha seams.
 * **⚡ Fading Neon Laser Pointer (`L`):** Temporary glowing pointer trail that automatically evaporates after 1.5–3 seconds.
 * **↗️ Directional Arrow (`A`):** Point-to-point arrows with automatically calculated arrowheads.
@@ -100,14 +100,14 @@ At the core of Inkova is the **"Glass Layer"**: a zero-latency, full-screen tran
 </p>
 
 ### 🔍 5. Interactive Presentation & Redaction Suite
-* **🔦 Spotlight Focus Beam (`F`):** Dims the surrounding desktop clutter by 76% with an adjustable spotlight ring centered on your cursor.
-* **🔎 Floating 2x Loupe Zoom (`Z`):** Live magnifier lens to inspect fine pixel details, font kerning, and small UI elements.
+* **🔦 Spotlight Focus Beam (`F`):** Dims the surrounding desktop clutter by 76% with a circular spotlight beam centered on your cursor.
+* **🔎 Floating 2x Loupe Zoom (`Z`):** Interactive 2x floating magnifier lens centered on cursor for inspecting drawn annotations.
 * **🔢 Auto-Incrementing Step Badges (`B`):** Stamp numbered circular callouts (①, ②, ③) for tutorials, documentation, and bug reports. **Right-click** decrements or resets the step counter.
-* **🕶️ Live Frosted-Glass Redaction (`X`):** Instantly conceal passwords, API secrets, and PII behind an on-screen frosted blur filter.
+* **🕶️ On-Screen Redaction Mask (`X`):** Conceal regions behind an opaque dark overlay mask. *(Note: Because Inkova operates as a transparent screen overlay, share your full display/screen rather than a single background window so viewers see the redaction mask.)*
 * **📋 Virtual Backdrops:** Switch effortlessly between **Transparent Desktop**, **Solid Whiteboard**, **Solid Blackboard**, and **Dot Grid**.
 
 ### 🛡️ 6. Erase Protection & Instant Clipboard Snapshot
-* **📸 Snapshot Export & Clipboard Copy (`Ctrl+S`):** Saves high-resolution canvas PNGs directly via native OS file dialogs and simultaneously copies PNG image bytes straight to your system clipboard for instant pasting into Slack, GitHub, or Discord.
+* **📸 Snapshot Export & Clipboard Copy (`Ctrl+S`):** Saves high-resolution annotation-layer PNGs directly via native OS file dialogs and simultaneously copies PNG image bytes straight to your system clipboard for instant pasting into Slack, GitHub, or Discord.
 * **🗑️ Clear Screen (`C`):** Instant canvas flush backed by a 6-second floating **"Undo Clear (Ctrl+Z)"** recovery safety toast. Never lose notes from an accidental click.
 * **❓ Interactive Cheatsheet (`?` / `Shift+/`):** Built-in modal listing all tools, shortcuts, and gestures. Press **`Esc`** at any time to dismiss modals, cancel active previews, or return to drawing.
 
@@ -132,7 +132,7 @@ At the core of Inkova is the **"Glass Layer"**: a zero-latency, full-screen tran
 | <kbd>O</kbd> | **Circle / Ellipse** | Vector ellipse / circular callout |
 | <kbd>B</kbd> | **Step Badge** | Auto-incrementing numbered badge (①, ②, ③) |
 | <kbd>T</kbd> | **Text Note** | In-place on-screen typography note |
-| <kbd>X</kbd> | **Blur / Redact** | Frosted-glass redaction box |
+| <kbd>X</kbd> | **Redact Mask** | On-screen opaque redaction mask |
 | <kbd>E</kbd> | **Eraser** | Point-to-segment vector stroke eraser |
 | <kbd>F</kbd> | **Spotlight** | 76% desktop dimmer spotlight beam |
 | <kbd>Z</kbd> | **Loupe Zoom** | Interactive 2x floating magnifier |
@@ -256,7 +256,7 @@ npm install
 
 ### 2. Run Automated Test Suite
 ```bash
-# Run full automated test suite (57 tests across 9 test suites)
+# Run full automated test suite (93 tests across 12 test suites)
 npm test
 
 # Run tests in watch mode
@@ -291,7 +291,7 @@ The optimized Windows installer (`.msi` / `.exe`) will be generated in `src-taur
 - [x] Procreate-style 550ms hold-to-snap vector recognition (lines, rectangles, circles, arrows)
 - [x] Zero-footprint cursor radial pie menu (`Tab`)
 - [x] Auto-incrementing step badges (①, ②, ③) with right-click decrement
-- [x] Live frosted-glass redaction box (`X`)
+- [x] On-screen opaque redaction box (`X`)
 - [x] Spotlight screen dimmer (`F`) and 2x floating zoom loupe (`Z`)
 - [x] Native clipboard PNG copy on snapshot (`Ctrl+S`)
 - [x] Accidental erase recovery with 6-second undo toast

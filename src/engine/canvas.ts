@@ -581,27 +581,34 @@ export class CanvasEngine {
     ctx.restore();
   }
 
+  private getTextBounds(ctx: CanvasRenderingContext2D, stroke: Stroke) {
+    const pt = stroke.points[0];
+    const text = stroke.text || '';
+    const fontSize = Math.max(16, stroke.width * 2);
+    const pad = 8;
+    ctx.save();
+    ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
+    const measured = typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * fontSize * 0.6;
+    ctx.restore();
+    return { x: pt.x - pad, y: pt.y - fontSize, w: measured + pad * 2, h: fontSize + pad * 2, fontSize, pad };
+  }
+
   private renderText(ctx: CanvasRenderingContext2D, stroke: Stroke) {
     const pt = stroke.points[0];
     const text = stroke.text || '';
     if (!text) return;
 
     ctx.save();
-    const fontSize = Math.max(16, stroke.width * 2);
-    ctx.font = `600 ${fontSize}px Inter, system-ui, sans-serif`;
-
-    const metrics = ctx.measureText(text);
-    const pad = 8;
-    const boxW = metrics.width + pad * 2;
-    const boxH = fontSize + pad * 2;
+    const bounds = this.getTextBounds(ctx, stroke);
+    ctx.font = `600 ${bounds.fontSize}px Inter, system-ui, sans-serif`;
 
     // Pill background
     ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
     ctx.beginPath();
     if (typeof ctx.roundRect === 'function') {
-      ctx.roundRect(pt.x - pad, pt.y - fontSize, boxW, boxH, 6);
+      ctx.roundRect(bounds.x, bounds.y, bounds.w, bounds.h, 6);
     } else {
-      ctx.rect(pt.x - pad, pt.y - fontSize, boxW, boxH);
+      ctx.rect(bounds.x, bounds.y, bounds.w, bounds.h);
     }
     ctx.fill();
 
@@ -612,7 +619,7 @@ export class CanvasEngine {
     // Text
     ctx.fillStyle = stroke.color;
     ctx.textBaseline = 'bottom';
-    ctx.fillText(text, pt.x, pt.y + pad / 2);
+    ctx.fillText(text, pt.x, pt.y + bounds.pad / 2);
     ctx.restore();
   }
 
@@ -643,7 +650,15 @@ export class CanvasEngine {
     const pts = stroke.points;
     if (pts.length === 0) return false;
 
-    // Single point (text, step badge, single click dot)
+    // Text note: hit-test measured pill bounds
+    if (stroke.type === 'text' && stroke.text) {
+      const box = this.getTextBounds(this.mainCtx, stroke);
+      const clampedX = Math.max(box.x, Math.min(p.x, box.x + box.w));
+      const clampedY = Math.max(box.y, Math.min(p.y, box.y + box.h));
+      return Math.hypot(p.x - clampedX, p.y - clampedY) <= hitThreshold;
+    }
+
+    // Single point (step badge, single click dot)
     if (pts.length === 1) {
       return Math.hypot(pts[0].x - p.x, pts[0].y - p.y) <= hitThreshold + 12;
     }
@@ -669,7 +684,7 @@ export class CanvasEngine {
       return false;
     }
 
-    // Circle
+    // Circle / Ellipse: closest-point projection onto ellipse outline
     if (stroke.type === 'circle') {
       const p1 = pts[0];
       const p2 = pts[pts.length - 1];
@@ -677,12 +692,43 @@ export class CanvasEngine {
       const cy = (p1.y + p2.y) / 2;
       const rx = Math.abs(p2.x - p1.x) / 2;
       const ry = Math.abs(p2.y - p1.y) / 2;
-      const avgR = (rx + ry) / 2;
-      const distFromCenter = Math.hypot(p.x - cx, p.y - cy);
-      return Math.abs(distFromCenter - avgR) <= hitThreshold;
+      if (rx < 1 && ry < 1) return Math.hypot(p.x - cx, p.y - cy) <= hitThreshold;
+      if (rx < 1) return this.pointToSegmentDist(p, { x: cx, y: cy - ry }, { x: cx, y: cy + ry }) <= hitThreshold;
+      if (ry < 1) return this.pointToSegmentDist(p, { x: cx - rx, y: cy }, { x: cx + rx, y: cy }) <= hitThreshold;
+
+      let t = Math.atan2((p.y - cy) / ry, (p.x - cx) / rx);
+      for (let i = 0; i < 3; i++) {
+        const cosT = Math.cos(t), sinT = Math.sin(t);
+        const ex = rx * cosT, ey = ry * sinT;
+        const dx = -rx * sinT, dy = ry * cosT;
+        const errX = ex - (p.x - cx), errY = ey - (p.y - cy);
+        const denom = dx * dx + dy * dy + errX * (-rx * cosT) + errY * (-ry * sinT);
+        const grad = errX * dx + errY * dy;
+        if (Math.abs(denom) > 1e-6) t -= grad / denom;
+      }
+      const nearX = cx + rx * Math.cos(t);
+      const nearY = cy + ry * Math.sin(t);
+      return Math.hypot(p.x - nearX, p.y - nearY) <= hitThreshold;
     }
 
-    // Continuous curves, lines, arrows: test point-to-segment distance between consecutive points
+    // Line and Arrow: hit-test rendered endpoint segment (and arrowhead wings)
+    if (stroke.type === 'line' || stroke.type === 'arrow') {
+      const start = pts[0];
+      const end = pts[pts.length - 1];
+      if (this.pointToSegmentDist(p, start, end) <= hitThreshold) return true;
+      if (stroke.type === 'arrow') {
+        const angle = Math.atan2(end.y - start.y, end.x - start.x);
+        const headLen = Math.max(14, stroke.width * 3);
+        const wing1 = { x: end.x - headLen * Math.cos(angle - Math.PI / 6), y: end.y - headLen * Math.sin(angle - Math.PI / 6) };
+        const wing2 = { x: end.x - headLen * Math.cos(angle + Math.PI / 6), y: end.y - headLen * Math.sin(angle + Math.PI / 6) };
+        if (this.pointToSegmentDist(p, end, wing1) <= hitThreshold || this.pointToSegmentDist(p, end, wing2) <= hitThreshold) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // Continuous curves: test point-to-segment distance between consecutive points
     for (let i = 0; i < pts.length - 1; i++) {
       if (this.pointToSegmentDist(p, pts[i], pts[i + 1]) <= hitThreshold) {
         return true;

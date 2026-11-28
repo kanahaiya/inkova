@@ -4,10 +4,19 @@ import { sanitizeDiagnostics } from './sanitize';
 describe('diagnostic data recovery', () => {
   it('redacts common secrets and identifiable text recursively', () => {
     const result = JSON.stringify(sanitizeDiagnostics({
-      token: 'private-token', nested: { message: 'Bearer abc password=xyz user@example.com C:\\Users\\Alice\\file' }
+      token: 'private-token',
+      nested: {
+        message: 'Bearer abc password=xyz user@example.com C:\\Users\\Alice\\file /home/bob/secret.txt eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+        genericKey: '-----BEGIN PRIVATE KEY-----\nSYNTHETIC_TEST_ONLY\n-----END PRIVATE KEY-----',
+        rsaKey: '-----BEGIN RSA PRIVATE KEY-----\nRSA_DATA\n-----END RSA PRIVATE KEY-----'
+      }
     }));
-    for (const secret of ['private-token', 'abc', 'xyz', 'user@example.com', 'Alice']) expect(result).not.toContain(secret);
+    for (const secret of ['private-token', 'abc', 'xyz', 'user@example.com', 'Alice', 'bob', 'SYNTHETIC_TEST_ONLY', 'RSA_DATA']) {
+      expect(result).not.toContain(secret);
+    }
     expect(result).toContain('redacted');
+    expect(result).toContain('[jwt redacted]');
+    expect(result).toContain('[private key redacted]');
   });
 
   it('bounds recursive and large data and remains JSON serializable', () => {

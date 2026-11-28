@@ -34,7 +34,10 @@ export function validShortcuts(value: unknown): Record<string, string> {
     const key = normalizeShortcut(valueKey, action);
     if (key === null) continue;
     const conflict = key ? Object.keys(result).find(other => other !== action && result[other] === key) : undefined;
-    if (conflict) result[conflict] = result[action];
+    if (conflict) {
+      const swapKey = result[action];
+      result[conflict] = swapKey && normalizeShortcut(swapKey, conflict) !== null ? swapKey : '';
+    }
     result[action] = key;
   }
   return result;

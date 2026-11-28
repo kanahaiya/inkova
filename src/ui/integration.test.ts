@@ -144,4 +144,37 @@ describe('End-to-End Shortcuts and Toolbar Integration', () => {
     expect(container.style.left).toBe('24px');
     expect(container.style.top).toBe('80px');
   });
+
+  it('enforces single-pointer drag ownership on toolbar and keeps closed popovers inert/hidden (B09, B12)', () => {
+    const onDragStateChange = vi.fn();
+    new Toolbar(
+      container,
+      state,
+      (s) => { state = s; },
+      vi.fn(),
+      vi.fn(),
+      onDragStateChange
+    );
+
+    const stylePopover = container.querySelector('#style-popover') as HTMLElement;
+    const backdropPopover = container.querySelector('#backdrop-popover') as HTMLElement;
+    expect(stylePopover.hasAttribute('hidden')).toBe(true);
+    expect(stylePopover.hasAttribute('inert')).toBe(true);
+    expect(backdropPopover.hasAttribute('hidden')).toBe(true);
+    expect(backdropPopover.hasAttribute('inert')).toBe(true);
+
+    const handle = container.querySelector('.drag-handle') as HTMLElement;
+    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 20, clientY: 20, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 50, clientY: 50 }));
+    expect(onDragStateChange).toHaveBeenCalledWith(true);
+
+    // Secondary pointer must not hijack or end pointer 1's drag
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, clientX: 200, clientY: 200 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, clientX: 200, clientY: 200 }));
+    expect(onDragStateChange).not.toHaveBeenCalledWith(false);
+
+    // Pointer 1 ends drag cleanly
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 50, clientY: 50 }));
+    expect(onDragStateChange).toHaveBeenCalledWith(false);
+  });
 });

@@ -13,6 +13,7 @@ describe('CanvasEngine', () => {
     fillRect: () => {},
     beginPath: () => {},
     arc: () => {},
+    ellipse: () => {},
     fill: () => {},
     stroke: () => {},
     save: () => {},
@@ -256,6 +257,43 @@ describe('CanvasEngine', () => {
     engine.renderSingleStroke(ctx, { id: 'highlight', type: 'highlighter', points: [{ x: 0, y: 0 }, { x: 100, y: 100 }], color: '#ffffff', width: 10, alpha: 0 });
     expect(width).toBe(22);
     expect(alpha).toBe(0);
+  });
+
+  it('hit-tests ellipses using actual ellipse outline rather than average radius (B02)', () => {
+    engine.addStroke({
+      id: 'wide-ellipse',
+      type: 'circle',
+      points: [{ x: 0, y: 0 }, { x: 400, y: 40 }],
+      color: '#ffffff',
+      width: 2
+    });
+    expect(engine.eraseAt({ x: 200, y: 130 }, 24)).toBe(false);
+    expect(engine.eraseAt({ x: 400, y: 20 }, 24)).toBe(true);
+  });
+
+  it('hit-tests straight lines/arrows along rendered endpoints rather than intermediate drag points (B03)', () => {
+    engine.addStroke({
+      id: 'straight-line',
+      type: 'line',
+      points: [{ x: 0, y: 0 }, { x: 200, y: 200 }, { x: 400, y: 0 }],
+      color: '#ffffff',
+      width: 4
+    });
+    expect(engine.eraseAt({ x: 200, y: 200 }, 24)).toBe(false);
+    expect(engine.eraseAt({ x: 200, y: 0 }, 24)).toBe(true);
+  });
+
+  it('hit-tests text notes across their full measured pill bounds (B04)', () => {
+    (engine as any).mainCtx.measureText = (txt: string) => ({ width: txt.length * 10 } as TextMetrics);
+    engine.addStroke({
+      id: 'long-text',
+      type: 'text',
+      points: [{ x: 50, y: 100 }],
+      color: '#ffffff',
+      width: 4,
+      text: 'This is a very long annotation note'
+    });
+    expect(engine.eraseAt({ x: 390, y: 95 }, 24)).toBe(true);
   });
 
 });

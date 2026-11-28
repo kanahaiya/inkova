@@ -31,6 +31,8 @@ pub struct OverlayState {
     pub is_dragging: bool,
     pub toolbar_bounds: Rect,
     pub is_cursor_in_toolbar: bool,
+    pub mode_generation: u64,
+    pub display_switch_gen: u64,
 }
 
 impl Default for OverlayState {
@@ -40,6 +42,8 @@ impl Default for OverlayState {
             is_dragging: false,
             toolbar_bounds: Rect::default(),
             is_cursor_in_toolbar: false,
+            mode_generation: 0,
+            display_switch_gen: 0,
         }
     }
 }
@@ -47,37 +51,64 @@ impl Default for OverlayState {
 type SharedOverlayState = Arc<Mutex<OverlayState>>;
 
 #[tauri::command]
-fn save_snapshot_native(path: String, data: Vec<u8>) -> Result<(), String> {
-    use std::path::Path;
+async fn save_snapshot_native(
+    app: tauri::AppHandle,
+    default_filename: String,
+    data: Vec<u8>,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
 
-    let target_path = Path::new(&path);
-
-    // Validate path is absolute and has a valid image extension
-    if !target_path.is_absolute() {
-        return Err("Target path must be an absolute path".to_string());
+    // Bound payload size: between 1 byte and 64 MB
+    if data.is_empty() || data.len() > 64 * 1024 * 1024 {
+        return Err("Payload size must be between 1 byte and 64 MB".to_string());
     }
 
-    if let Some(ext) = target_path.extension() {
-        let ext_lower = ext.to_string_lossy().to_lowercase();
-        if ext_lower != "png" && ext_lower != "jpg" && ext_lower != "jpeg" && ext_lower != "webp" {
-            return Err("Disallowed file format for snapshot".to_string());
-        }
+    // Validate PNG magic bytes
+    if data.len() < 8 || &data[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("File content does not match PNG format signature".to_string());
+    }
+
+    // Sanitize default_filename to a safe single-segment filename
+    let clean_name: String = default_filename
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+        .collect();
+    let safe_name = if clean_name.is_empty() || clean_name.starts_with('.') {
+        "inkova-snapshot.png".to_string()
+    } else if clean_name.to_lowercase().ends_with(".png") {
+        clean_name
     } else {
-        return Err("Missing file extension".to_string());
+        format!("{}.png", clean_name)
+    };
+
+    // Open native OS save dialog in Rust so destination is strictly native-authorized
+    let app_clone = app.clone();
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        app_clone
+            .dialog()
+            .file()
+            .set_file_name(&safe_name)
+            .add_filter("PNG Image", &["png"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("Save dialog task failed: {}", e))?;
+
+    let file_path = match chosen {
+        Some(fp) => fp
+            .into_path()
+            .map_err(|e| format!("Invalid save destination: {}", e))?,
+        None => return Ok(false),
+    };
+
+    if let Ok(meta) = std::fs::symlink_metadata(&file_path) {
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            return Err("Cannot overwrite directories or symlinks".to_string());
+        }
     }
 
-    // Security check: Guard against writing to sensitive system paths or directory traversal
-    let path_str_lower = path.to_lowercase().replace('/', "\\");
-    if path_str_lower.starts_with("c:\\windows")
-        || path_str_lower.contains("\\system32")
-        || path_str_lower.contains("\\syswow64")
-        || path_str_lower.contains("..")
-    {
-        return Err("Writing to protected operating system locations is prohibited".to_string());
-    }
-
-    std::fs::write(&target_path, &data).map_err(|e| format!("Failed to write snapshot file: {}", e))?;
-    Ok(())
+    std::fs::write(&file_path, &data).map_err(|e| format!("Failed to write snapshot file: {}", e))?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -118,26 +149,45 @@ fn get_available_displays(app: tauri::AppHandle) -> Vec<DisplayInfo> {
 }
 
 #[tauri::command]
-fn switch_display(app: tauri::AppHandle, display_id: usize) -> Result<(), String> {
+fn switch_display(
+    state: tauri::State<'_, SharedOverlayState>,
+    app: tauri::AppHandle,
+    display_id: usize,
+) -> Result<(), String> {
     let monitors = app.available_monitors().map_err(|e| e.to_string())?;
     if let Some(target_monitor) = monitors.get(display_id) {
         if let Some(window) = app.get_webview_window("main") {
             let pos = *target_monitor.position();
             let size = *target_monitor.size();
-            
+
+            let switch_gen = {
+                let mut s = state.lock().map_err(|e| e.to_string())?;
+                s.display_switch_gen = s.display_switch_gen.wrapping_add(1);
+                s.display_switch_gen
+            };
+
             // On Windows, moving a fullscreen window across monitors requires disabling fullscreen,
             // positioning precisely, updating the size, and restoring fullscreen.
-            let _ = window.set_fullscreen(false);
-            let _ = window.set_position(pos);
-            let _ = window.set_size(size);
-            
+            window.set_fullscreen(false).map_err(|e| e.to_string())?;
+            window.set_position(pos).map_err(|e| e.to_string())?;
+            window.set_size(size).map_err(|e| e.to_string())?;
+
             // Small pause ensures Windows DWM registers the monitor change before re-engaging fullscreen
             let win_clone = window.clone();
+            let state_clone = state.inner().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(50));
-                let _ = win_clone.set_position(pos);
-                let _ = win_clone.set_size(size);
-                let _ = win_clone.set_fullscreen(true);
+                if let Ok(s) = state_clone.lock() {
+                    if s.display_switch_gen != switch_gen {
+                        return;
+                    }
+                }
+                if win_clone.set_position(pos).is_err()
+                    || win_clone.set_size(size).is_err()
+                    || win_clone.set_fullscreen(true).is_err()
+                {
+                    return;
+                }
                 let _ = win_clone.set_focus();
                 let _ = win_clone.emit("display-changed", ());
             });
@@ -149,7 +199,10 @@ fn switch_display(app: tauri::AppHandle, display_id: usize) -> Result<(), String
 }
 
 #[tauri::command]
-fn switch_to_next_display(app: tauri::AppHandle) -> Result<usize, String> {
+fn switch_to_next_display(
+    state: tauri::State<'_, SharedOverlayState>,
+    app: tauri::AppHandle,
+) -> Result<usize, String> {
     let monitors = app.available_monitors().map_err(|e| e.to_string())?;
     if monitors.is_empty() {
         return Ok(0);
@@ -168,7 +221,7 @@ fn switch_to_next_display(app: tauri::AppHandle) -> Result<usize, String> {
     }).unwrap_or(0);
 
     let next_idx = (current_idx + 1) % monitors.len();
-    switch_display(app, next_idx)?;
+    switch_display(state, app, next_idx)?;
     Ok(next_idx)
 }
 
@@ -183,6 +236,7 @@ fn set_glass_mode(
         Err(_) => return,
     };
     s.is_glass_mode = active;
+    s.mode_generation = s.mode_generation.wrapping_add(1);
     if !active {
         s.is_cursor_in_toolbar = true;
         if let Some(window) = app.get_webview_window("main") {
@@ -382,12 +436,12 @@ pub fn run() {
                     loop {
                         std::thread::sleep(Duration::from_millis(25));
 
-                        let (is_glass, is_dragging, bounds, was_in_toolbar) = {
+                        let (is_glass, is_dragging, bounds, was_in_toolbar, mode_gen) = {
                             let s = match state_clone.lock() {
                                 Ok(guard) => guard,
                                 Err(_) => break,
                             };
-                            (s.is_glass_mode, s.is_dragging, s.toolbar_bounds, s.is_cursor_in_toolbar)
+                            (s.is_glass_mode, s.is_dragging, s.toolbar_bounds, s.is_cursor_in_toolbar, s.mode_generation)
                         };
 
                         if !is_glass {
@@ -431,13 +485,11 @@ pub fn run() {
 
                         if in_toolbar != was_in_toolbar {
                             if let Ok(mut s) = state_clone.lock() {
+                                if !s.is_glass_mode || s.mode_generation != mode_gen {
+                                    continue;
+                                }
                                 s.is_cursor_in_toolbar = in_toolbar;
-                            }
-
-                            if in_toolbar {
-                                let _ = window.set_ignore_cursor_events(false);
-                            } else {
-                                let _ = window.set_ignore_cursor_events(true);
+                                let _ = window.set_ignore_cursor_events(!in_toolbar);
                             }
                         }
                     }

@@ -1,6 +1,7 @@
 import { GLOBAL_SHORTCUTS, validShortcuts } from './safety';
 import { Lifecycle } from '../lifecycle';
 import { ToolType, DEFAULT_SHORTCUTS } from '../types';
+import { DiagnosticsManager } from '../observability/telemetry';
 
 export function eventToShortcutKey(e: KeyboardEvent): string {
   const parts: string[] = [];
@@ -39,6 +40,12 @@ export class HotkeyManager {
 
   private shortcuts: Record<string, string> = { ...DEFAULT_SHORTCUTS };
   private shortcutLookup = new Map<string, string>();
+  private registeredGlobalShortcuts = new Set<string>();
+  private failedGlobalShortcuts: string[] = [];
+
+  public getFailedGlobalShortcuts(): string[] {
+    return [...this.failedGlobalShortcuts];
+  }
 
   private isSpaceHeld = false;
   private isTabHeld = false;
@@ -97,15 +104,25 @@ export class HotkeyManager {
           ['CommandOrControl+Shift+D', 'switch-display'],
           ['CommandOrControl+Shift+Q', 'quit'],
         ];
+        this.failedGlobalShortcuts = [];
         for (const [shortcut, action] of bindings) {
           if (this.scope.closed) return;
           try {
             await register(shortcut, (event) => {
               if (!this.scope.closed && event.state === 'Pressed') this.onAction(action);
             });
-            this.scope.add(() => { void unregister(shortcut).catch(() => {}); });
+            const canonicalKey = shortcut.toLowerCase().replace('commandorcontrol', 'ctrl');
+            this.registeredGlobalShortcuts.add(canonicalKey);
+            this.scope.add(() => {
+              this.registeredGlobalShortcuts.delete(canonicalKey);
+              void unregister(shortcut).catch(() => {});
+            });
           } catch (error) {
+            this.failedGlobalShortcuts.push(shortcut);
             console.warn(`Could not register ${shortcut}:`, error);
+            try {
+              DiagnosticsManager.getInstance().log('warn', 'ui', `Global shortcut registration failed for ${shortcut}`, { error: String(error) });
+            } catch {}
           }
         }
       }
@@ -161,10 +178,17 @@ export class HotkeyManager {
         return;
       }
 
-      if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined' && GLOBAL_SHORTCUTS[eventToShortcutKey(e)]) return;
+      if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined' && this.registeredGlobalShortcuts.has(eventToShortcutKey(e))) return;
+
+      // Fallback for system global shortcuts when global registration failed or running in browser
+      const pressedShortcut = eventToShortcutKey(e);
+      if (pressedShortcut && GLOBAL_SHORTCUTS[pressedShortcut] && !this.registeredGlobalShortcuts.has(pressedShortcut)) {
+        this.onAction(GLOBAL_SHORTCUTS[pressedShortcut] as ActionType);
+        e.preventDefault();
+        return;
+      }
 
       // Match dynamic user-defined shortcuts
-      const pressedShortcut = eventToShortcutKey(e);
       if (pressedShortcut && this.shortcutLookup.has(pressedShortcut)) {
         const target = this.shortcutLookup.get(pressedShortcut)!;
         const tools: ToolType[] = ['pen', 'highlighter', 'laser', 'arrow', 'line', 'rect', 'circle', 'step', 'blur', 'text', 'eraser'];

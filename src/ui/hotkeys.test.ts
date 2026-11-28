@@ -155,3 +155,19 @@ it('distinguishes Shift+letter while preserving punctuation shortcuts', () => {
   expect(eventToShortcutKey(new KeyboardEvent('keydown', { key: 'P', shiftKey: true }))).toBe('shift+p');
   expect(eventToShortcutKey(new KeyboardEvent('keydown', { key: '?', shiftKey: true }))).toBe('?');
 });
+
+it('falls back to local action execution for fixed global shortcuts when not registered globally', () => {
+  const onAction = vi.fn();
+  const manager = new HotkeyManager({
+    onAction,
+    onToolSelect: vi.fn(),
+    onRadialToggle: vi.fn(),
+    onTemporaryGlass: vi.fn(),
+    onColorIndex: vi.fn(),
+    onSizeDelta: vi.fn()
+  });
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'G', ctrlKey: true, shiftKey: true }));
+  expect(onAction).toHaveBeenCalledWith('toggle-glass');
+  manager.dispose();
+});

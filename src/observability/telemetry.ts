@@ -215,23 +215,46 @@ export class DiagnosticsManager {
     return false;
   }
 
+  private errorHandler: ((event: ErrorEvent) => void) | null = null;
+  private rejectionHandler: ((event: PromiseRejectionEvent) => void) | null = null;
+
   private setupGlobalHandlers(): void {
     if (typeof window === 'undefined') return;
 
-    window.addEventListener('error', (event: ErrorEvent) => {
-      this.trackError('crash', event.error || event.message, {
-        filename: event.filename,
-        lineno: event.lineno,
-        colno: event.colno
-      });
-    });
+    if (!this.errorHandler) {
+      this.errorHandler = (event: ErrorEvent) => {
+        this.trackError('crash', event.error || event.message, {
+          filename: event.filename,
+          lineno: event.lineno,
+          colno: event.colno
+        });
+      };
+      window.addEventListener('error', this.errorHandler);
+    }
 
-    window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
-      const reason = event.reason;
-      this.trackError('crash', reason instanceof Error ? reason : String(reason), {
-        type: 'unhandled_promise_rejection'
-      });
-    });
+    if (!this.rejectionHandler) {
+      this.rejectionHandler = (event: PromiseRejectionEvent) => {
+        const reason = event.reason;
+        this.trackError('crash', reason instanceof Error ? reason : String(reason), {
+          type: 'unhandled_promise_rejection'
+        });
+      };
+      window.addEventListener('unhandledrejection', this.rejectionHandler);
+    }
+  }
+
+  public dispose(): void {
+    this.initialized = false;
+    if (typeof window !== 'undefined') {
+      if (this.errorHandler) {
+        window.removeEventListener('error', this.errorHandler);
+        this.errorHandler = null;
+      }
+      if (this.rejectionHandler) {
+        window.removeEventListener('unhandledrejection', this.rejectionHandler);
+        this.rejectionHandler = null;
+      }
+    }
   }
 
   public attachCanvasListeners(canvas: HTMLCanvasElement): void {

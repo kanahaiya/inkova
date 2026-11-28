@@ -120,4 +120,20 @@ describe('DiagnosticsManager (Observability)', () => {
     logs = mgr.getLogs();
     expect(logs.some(l => l.category === 'canvas' && l.message.includes('restored successfully'))).toBe(true);
   });
+
+  it('safely disposes global listeners and reattaches upon reinitialization', () => {
+    const mgr = DiagnosticsManager.getInstance();
+    mgr.dispose();
+
+    // After dispose, synthetic error should not be captured
+    const countBefore = mgr.getLogs().length;
+    window.dispatchEvent(new ErrorEvent('error', { error: new Error('Ignored while disposed'), message: 'Ignored while disposed' }));
+    expect(mgr.getLogs().length).toBe(countBefore);
+
+    // Reinitialize
+    mgr.init('0.1.9');
+    window.dispatchEvent(new ErrorEvent('error', { error: new Error('Captured after reinit'), message: 'Captured after reinit' }));
+    const logs = mgr.getLogs();
+    expect(logs.some(l => l.level === 'error' && l.message.includes('Captured after reinit'))).toBe(true);
+  });
 });

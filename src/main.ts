@@ -29,7 +29,7 @@ const SHORTCUT_DEFS: ShortcutItemDef[] = [
   { id: 'rect', name: 'Rectangle Box', group: 'tools', icon: ICONS.rect },
   { id: 'circle', name: 'Circle / Ellipse', group: 'tools', icon: ICONS.circle },
   { id: 'step', name: 'Step Badge (① ② ③)', group: 'tools', icon: ICONS.step },
-  { id: 'blur', name: 'Blur / Redact Box', group: 'tools', icon: ICONS.blur },
+  { id: 'blur', name: 'Redact Mask Box', group: 'tools', icon: ICONS.blur },
   { id: 'text', name: 'Text Note', group: 'tools', icon: ICONS.text },
   { id: 'eraser', name: 'Eraser', group: 'tools', icon: ICONS.eraser },
   // Presentation FX
@@ -63,12 +63,16 @@ export class InkovaApp {
   private activeModalTab: 'customize' | 'cheatsheet' | 'diagnostics' | 'license' = 'customize';
   private activeListeningAction: string | null = null;
   private captureKeyHandler: ((e: KeyboardEvent) => void) | null = null;
+  private captureCleanup: (() => void) | null = null;
   private availableDisplays: Array<{ id: number; name: string; width: number; height: number; scale_factor: number; is_current: boolean }> = [];
   private updateCheckStatus: { checking: boolean; message: string; updateAvailable: boolean; updateObj?: any } = {
     checking: false,
     message: '',
     updateAvailable: false
   };
+  private updateCheckSeq = 0;
+  private updateInstallPromise: Promise<void> | null = null;
+  private preSpaceGlass: boolean | null = null;
 
   private state: AppState = {
     currentTool: 'pen',
@@ -119,6 +123,7 @@ export class InkovaApp {
     this.hotkeyManager.dispose();
     this.toolbar.dispose();
     this.engine.dispose();
+    this.diagnostics.dispose();
   }
 
   private releaseGestureCapture() {
@@ -300,6 +305,7 @@ export class InkovaApp {
           }
           this.state.currentTool = 'pen';
           this.toolbar.updateState({ currentTool: 'pen' });
+          this.updateCursorStyle();
           this.saveSettings();
         }
         if (act === 'spotlight') {
@@ -314,7 +320,16 @@ export class InkovaApp {
         }
       },
       onTemporaryGlass: (active, shouldFocus = true) => {
-        this.setGlassState(active, shouldFocus);
+        if (active) {
+          if (this.preSpaceGlass === null) this.preSpaceGlass = this.state.isGlassMode;
+          this.setGlassState(true, shouldFocus);
+        } else {
+          const restore = this.preSpaceGlass;
+          this.preSpaceGlass = null;
+          if (!document.querySelector('#help-modal:not(.hidden)')) {
+            this.setGlassState(restore ?? false, shouldFocus);
+          }
+        }
       },
       onRadialToggle: (active) => {
         if (active) {
@@ -542,6 +557,14 @@ export class InkovaApp {
     }
 
     if (this.engine.activePreviewStroke && this.activePoints.length > 0) {
+      if (!this.engine.activePreviewStroke.snapped) {
+        const releasePt: Point = { x: e.clientX, y: e.clientY, pressure: e.pressure };
+        const lastPt = this.activePoints[this.activePoints.length - 1];
+        if (!lastPt || releasePt.x !== lastPt.x || releasePt.y !== lastPt.y) {
+          this.activePoints.push(releasePt);
+          this.engine.activePreviewStroke.points = this.activePoints;
+        }
+      }
       const finalStroke: Stroke = {
         id: crypto.randomUUID(),
         type: this.engine.activePreviewStroke.type,
@@ -654,6 +677,7 @@ export class InkovaApp {
     };
 
     input.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         commit();
@@ -725,6 +749,7 @@ export class InkovaApp {
   private handleClear() {
     this.cancelGesture();
     this.dismissToast();
+    this.engine.clearLaserStrokes();
     const current = this.engine.getStrokes();
     if (current.length === 0) return;
 
@@ -824,19 +849,17 @@ export class InkovaApp {
       const filename = `inkova-snapshot-${timestamp}.png`;
       let copied = false;
       if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
-        const { save } = await import('@tauri-apps/plugin-dialog');
         const { writeImage } = await import('@tauri-apps/plugin-clipboard-manager');
         const { invoke } = await import('@tauri-apps/api/core');
         const bytes = new Uint8Array(await blob.arrayBuffer());
         try { await writeImage(bytes); copied = true; } catch (error) {
           this.diagnostics.trackError('ui', error as Error);
         }
-        const filePath = await save({ defaultPath: filename, filters: [{ name: 'PNG Image', extensions: ['png'] }] });
-        if (!filePath) {
+        const saved = await invoke<boolean>('save_snapshot_native', { defaultFilename: filename, data: Array.from(bytes) });
+        if (!saved) {
           this.showToast(copied ? 'Copied to clipboard; file save cancelled' : 'Snapshot save cancelled; clipboard unavailable');
           return;
         }
-        await invoke('save_snapshot_native', { path: filePath, data: Array.from(bytes) });
         this.showToast(copied ? 'Snapshot saved and copied to clipboard' : 'Snapshot saved; clipboard unavailable');
       } else {
         const url = URL.createObjectURL(blob);
@@ -948,7 +971,7 @@ export class InkovaApp {
     if (input) input.value = '';
   }
 
-  private renderModalContent() {
+  private renderModalContent(focusTargetId?: string) {
     const container = document.getElementById('modal-container');
     if (!container || this.scope.closed) return;
 
@@ -960,7 +983,7 @@ export class InkovaApp {
     const previousInput = container.querySelector<HTMLInputElement>('#input-license-key');
     if (previousInput) this.modalDraft = previousInput.value;
     const selection = previousInput && document.activeElement === previousInput ? [previousInput.selectionStart, previousInput.selectionEnd] : null;
-    const focusedId = container.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : '';
+    const focusedId = focusTargetId || (container.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : '');
     container.innerHTML = `
       <div class="help-header">
         <div class="help-header-title">
@@ -974,7 +997,7 @@ export class InkovaApp {
         <div class="modal-updater-bar">
           <span class="updater-status-text">${escapeHtml(this.updateCheckStatus.message || 'v0.1.9')}</span>
           ${this.updateCheckStatus.updateAvailable
-            ? `<button class="btn-install-update" id="btn-install-update">🚀 Install & Restart</button>`
+            ? `<button class="btn-install-update" id="btn-install-update" ${this.updateCheckStatus.checking ? 'disabled' : ''}>${this.updateCheckStatus.checking ? 'Installing...' : '🚀 Install & Restart'}</button>`
             : `<button class="btn-check-update" id="btn-check-update" ${this.updateCheckStatus.checking ? 'disabled' : ''}>
                 ${this.updateCheckStatus.checking ? 'Checking...' : '🔄 Check for Updates'}
                </button>`
@@ -985,22 +1008,22 @@ export class InkovaApp {
         </button>
       </div>
 
-      <div class="modal-tabs" role="group" aria-label="Settings sections">
-        <button class="modal-tab-btn ${isCustomize ? 'active' : ''}" id="tab-customize" aria-pressed="${isCustomize}">
+      <div class="modal-tabs" role="tablist" aria-label="Settings sections">
+        <button role="tab" class="modal-tab-btn ${isCustomize ? 'active' : ''}" id="tab-customize" aria-selected="${isCustomize}" aria-controls="modal-tab-panel" tabindex="${isCustomize ? '0' : '-1'}">
           ⚙️ Customize Shortcuts
         </button>
-        <button class="modal-tab-btn ${isCheatsheet ? 'active' : ''}" id="tab-cheatsheet" aria-pressed="${isCheatsheet}">
+        <button role="tab" class="modal-tab-btn ${isCheatsheet ? 'active' : ''}" id="tab-cheatsheet" aria-selected="${isCheatsheet}" aria-controls="modal-tab-panel" tabindex="${isCheatsheet ? '0' : '-1'}">
           ⌨️ Quick Cheatsheet
         </button>
-        <button class="modal-tab-btn ${isDiagnostics ? 'active' : ''}" id="tab-diagnostics" aria-pressed="${isDiagnostics}">
+        <button role="tab" class="modal-tab-btn ${isDiagnostics ? 'active' : ''}" id="tab-diagnostics" aria-selected="${isDiagnostics}" aria-controls="modal-tab-panel" tabindex="${isDiagnostics ? '0' : '-1'}">
           🛠️ System & Diagnostics
         </button>
-        <button class="modal-tab-btn ${isLicense ? 'active' : ''}" id="tab-license" aria-pressed="${isLicense}">
+        <button role="tab" class="modal-tab-btn ${isLicense ? 'active' : ''}" id="tab-license" aria-selected="${isLicense}" aria-controls="modal-tab-panel" tabindex="${isLicense ? '0' : '-1'}">
           💎 License & Pro
         </button>
       </div>
 
-      <div class="modal-tab-content">
+      <div class="modal-tab-content" id="modal-tab-panel" role="tabpanel" aria-labelledby="tab-${this.activeModalTab}">
         ${this.renderDisplaySwitcher()}
         ${isCustomize ? this.renderCustomizeTab() : (isCheatsheet ? this.renderCheatsheetTab() : (isDiagnostics ? this.renderDiagnosticsTab() : this.renderLicenseTab()))}
       </div>
@@ -1020,26 +1043,50 @@ export class InkovaApp {
     container.querySelector('#tab-customize')?.addEventListener('click', () => {
       this.cancelShortcutListening();
       this.activeModalTab = 'customize';
-      this.renderModalContent();
+      this.renderModalContent('tab-customize');
     });
 
     container.querySelector('#tab-cheatsheet')?.addEventListener('click', () => {
       this.cancelShortcutListening();
       this.activeModalTab = 'cheatsheet';
-      this.renderModalContent();
+      this.renderModalContent('tab-cheatsheet');
     });
 
     container.querySelector('#tab-diagnostics')?.addEventListener('click', () => {
       this.cancelShortcutListening();
       this.activeModalTab = 'diagnostics';
-      this.renderModalContent();
+      this.renderModalContent('tab-diagnostics');
     });
 
     container.querySelector('#tab-license')?.addEventListener('click', () => {
       this.cancelShortcutListening();
       this.activeModalTab = 'license';
-      this.renderModalContent();
+      this.renderModalContent('tab-license');
     });
+
+    // Roving keyboard navigation for tabs
+    const tabList = container.querySelector<HTMLElement>('.modal-tabs');
+    if (tabList) {
+      tabList.addEventListener('keydown', (e) => {
+        const tabs = Array.from(tabList.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+        const idx = tabs.indexOf(document.activeElement as HTMLButtonElement);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+          nextIdx = (idx + 1) % tabs.length;
+        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        } else if (e.key === 'Home') {
+          nextIdx = 0;
+        } else if (e.key === 'End') {
+          nextIdx = tabs.length - 1;
+        }
+        if (nextIdx !== -1) {
+          e.preventDefault();
+          tabs[nextIdx].click();
+        }
+      });
+    }
 
     container.querySelector('#btn-upgrade-header')?.addEventListener('click', () => {
       this.cancelShortcutListening();
@@ -1187,6 +1234,7 @@ export class InkovaApp {
   }
 
   private async checkForAppUpdates(manual = false) {
+    if (this.updateInstallPromise) return;
     if (typeof (window as any).__TAURI_INTERNALS__ === 'undefined') {
       if (manual) {
         this.updateCheckStatus = { checking: false, message: 'Running in browser preview', updateAvailable: false };
@@ -1195,12 +1243,14 @@ export class InkovaApp {
       return;
     }
 
+    const seq = ++this.updateCheckSeq;
     try {
       this.updateCheckStatus = { checking: true, message: 'Checking for updates...', updateAvailable: false };
       this.renderModalContent();
 
       const { check } = await import('@tauri-apps/plugin-updater');
       const update = await check();
+      if (seq !== this.updateCheckSeq || this.updateInstallPromise) return;
 
       if (update) {
         this.updateCheckStatus = {
@@ -1217,6 +1267,7 @@ export class InkovaApp {
         };
       }
     } catch (err: any) {
+      if (seq !== this.updateCheckSeq || this.updateInstallPromise) return;
       console.warn('Update check failed:', err);
       this.updateCheckStatus = {
         checking: false,
@@ -1229,31 +1280,39 @@ export class InkovaApp {
 
   private async installAppUpdate() {
     if (!this.updateCheckStatus.updateObj) return;
-    try {
-      this.updateCheckStatus = { ...this.updateCheckStatus, checking: true, message: 'Downloading & installing...' };
-      this.renderModalContent();
+    if (this.updateInstallPromise) return this.updateInstallPromise;
 
-      await this.updateCheckStatus.updateObj.downloadAndInstall();
-      this.updateCheckStatus = { ...this.updateCheckStatus, checking: false, message: 'Update installed! Restarting...' };
-      this.renderModalContent();
+    this.updateInstallPromise = (async () => {
+      try {
+        this.updateCheckStatus = { ...this.updateCheckStatus, checking: true, message: 'Downloading & installing...' };
+        this.renderModalContent();
 
-      this.scope.timeout(async () => {
-        try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          await invoke('restart_app');
-        } catch {
-          this.handleQuit();
-        }
-      }, 1000);
-    } catch (err: any) {
-      console.error('Update install failed:', err);
-      this.updateCheckStatus = {
-        checking: false,
-        message: `Install failed: ${err.message || 'Error'}`,
-        updateAvailable: false
-      };
-      this.renderModalContent();
-    }
+        await this.updateCheckStatus.updateObj.downloadAndInstall();
+        this.updateCheckStatus = { ...this.updateCheckStatus, checking: false, message: 'Update installed! Restarting...' };
+        this.renderModalContent();
+
+        this.scope.timeout(async () => {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            await invoke('restart_app');
+          } catch {
+            this.handleQuit();
+          }
+        }, 1000);
+      } catch (err: any) {
+        console.error('Update install failed:', err);
+        this.updateCheckStatus = {
+          ...this.updateCheckStatus,
+          checking: false,
+          message: `Install failed: ${err.message || 'Error'}`
+        };
+        this.renderModalContent();
+      } finally {
+        this.updateInstallPromise = null;
+      }
+    })();
+
+    return this.updateInstallPromise;
   }
 
   private renderDisplaySwitcher(): string {
@@ -1279,8 +1338,19 @@ export class InkovaApp {
       { title: '⚡ Canvas Actions & Utilities', groupKey: 'actions' }
     ];
 
+    const failedGlobals = this.hotkeyManager?.getFailedGlobalShortcuts() ?? [];
+    const globalWarningHtml = failedGlobals.length > 0
+      ? `<div class="shortcut-banner" style="border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); margin-bottom: 10px;">
+          <div class="shortcut-banner-text">
+            <span class="shortcut-tip-icon">⚠️</span>
+            <span>Some system-wide shortcuts could not be claimed globally (another app may hold them): <strong>${escapeHtml(failedGlobals.join(', '))}</strong>. They still work locally when Inkova is focused.</span>
+          </div>
+        </div>`
+      : '';
+
     let html = `
       <div class="shortcut-customize-panel">
+        ${globalWarningHtml}
         <div class="shortcut-banner">
           <div class="shortcut-banner-text">
             <span class="shortcut-tip-icon">💡</span>
@@ -1406,7 +1476,7 @@ export class InkovaApp {
               <span class="cheatsheet-key">${getBadge('step')}</span>
             </div>
             <div class="cheatsheet-row">
-              <span class="cheatsheet-label">Blur / Redact Box</span>
+              <span class="cheatsheet-label">Redact Mask Box</span>
               <span class="cheatsheet-key">${getBadge('blur')}</span>
             </div>
             <div class="cheatsheet-row">
@@ -1646,7 +1716,7 @@ export class InkovaApp {
             <div class="license-feat-item"><span class="license-feat-icon">🔦</span> Spotlight stage dimmer</div>
             <div class="license-feat-item"><span class="license-feat-icon">🔍</span> 2x Magnifier zoom loupe</div>
             <div class="license-feat-item"><span class="license-feat-icon">⚡</span> iPhone neon glow laser pointer</div>
-            <div class="license-feat-item"><span class="license-feat-icon">🔒</span> Privacy blur & redact tool</div>
+            <div class="license-feat-item"><span class="license-feat-icon">🔒</span> Privacy redact mask tool</div>
             <div class="license-feat-item"><span class="license-feat-icon">①</span> Step workflow sequence badges</div>
             <div class="license-feat-item"><span class="license-feat-icon">🖥️</span> Seamless multi-monitor switching</div>
             <div class="license-feat-item"><span class="license-feat-icon">📸</span> Unwatermarked 4K snapshot export</div>
@@ -1687,6 +1757,9 @@ export class InkovaApp {
     this.renderModalContent();
 
     this.captureKeyHandler = (e: KeyboardEvent) => {
+      if (e.isComposing || e.key === 'Process' || e.key === 'Dead' || e.keyCode === 229) {
+        return;
+      }
       if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
         return;
       }
@@ -1708,14 +1781,15 @@ export class InkovaApp {
       this.updateShortcut(actionId, shortcut);
     };
 
-    this.scope.listen(window, 'keydown', this.captureKeyHandler, { capture: true });
+    this.captureCleanup = this.scope.listen(window, 'keydown', this.captureKeyHandler, { capture: true });
   }
 
   private cancelShortcutListening() {
-    if (this.captureKeyHandler) {
-      window.removeEventListener('keydown', this.captureKeyHandler, { capture: true });
-      this.captureKeyHandler = null;
+    if (this.captureCleanup) {
+      this.captureCleanup();
+      this.captureCleanup = null;
     }
+    this.captureKeyHandler = null;
     this.activeListeningAction = null;
   }
 
@@ -1733,7 +1807,8 @@ export class InkovaApp {
 
     if (conflictingAction) {
       const oldKey = this.state.shortcuts[actionId] || '';
-      this.state.shortcuts[conflictingAction] = oldKey;
+      this.state.shortcuts[conflictingAction] =
+        oldKey && normalizeShortcut(oldKey, conflictingAction) !== null ? oldKey : '';
       this.showToast(`Swapped: [${newKey.toUpperCase()}] assigned to ${actionId}`);
     } else {
       this.showToast(`Bound [${newKey.toUpperCase()}] to ${actionId}`);
@@ -1875,17 +1950,35 @@ export class InkovaApp {
 }
 
 // Start application
-if (typeof window !== 'undefined' && !(window as any).__INKOVA_INITIALIZED__) {
-  const start = () => {
-    if (document.getElementById('app') && !(window as any).__INKOVA_INITIALIZED__) {
-      (window as any).__INKOVA_INITIALIZED__ = true;
-      new InkovaApp();
-    }
-  };
+let activeApp: InkovaApp | null = null;
+let domListener: (() => void) | null = null;
+
+const start = () => {
+  domListener = null;
+  if (document.getElementById('app') && !activeApp) {
+    (window as any).__INKOVA_INITIALIZED__ = true;
+    activeApp = new InkovaApp();
+  }
+};
+
+if (typeof window !== 'undefined') {
   if (document.readyState === 'loading') {
+    domListener = start;
     window.addEventListener('DOMContentLoaded', start, { once: true });
   } else {
     start();
   }
+}
+
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    if (domListener && typeof window !== 'undefined') {
+      window.removeEventListener('DOMContentLoaded', domListener);
+      domListener = null;
+    }
+    activeApp?.dispose();
+    activeApp = null;
+    (window as any).__INKOVA_INITIALIZED__ = false;
+  });
 }
 

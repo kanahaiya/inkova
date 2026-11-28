@@ -42,4 +42,11 @@ describe('saved settings boundaries', () => {
     expect(shortcuts.pen).toBe('h');
   });
 
+  it('never transfers a reserved global shortcut to another action during collision swap (B10)', () => {
+    const shortcuts = validShortcuts({ 'switch-display': 'p' });
+    expect(shortcuts['switch-display']).toBe('p');
+    expect(shortcuts.pen).not.toBe('ctrl+shift+d');
+    expect(shortcuts.pen).toBe('');
+  });
+
 });

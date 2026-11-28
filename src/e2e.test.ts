@@ -20,8 +20,12 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn().mockResolvedValue(() => {})
 }));
 
+const { mockUpdaterCheck } = vi.hoisted(() => ({
+  mockUpdaterCheck: vi.fn().mockResolvedValue(null)
+}));
+
 vi.mock('@tauri-apps/plugin-updater', () => ({
-  check: vi.fn().mockResolvedValue(null)
+  check: mockUpdaterCheck
 }));
 
 describe('Inkova End-to-End Application Workflow Tests', () => {
@@ -197,6 +201,39 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     licenseTab.click();
     expect(modal.querySelector('#tab-license')?.classList.contains('active')).toBe(true);
     expect(modal.textContent).toContain('Inkova Pro Edition');
+  });
+
+  it('supports roving tabindex and arrow/home/end keyboard navigation across modal tabs', () => {
+    const helpBtn = document.getElementById('btn-help') as HTMLElement;
+    helpBtn.click();
+
+    const modal = document.getElementById('help-modal')!;
+
+    // Start on customize tab
+    const customizeTab = modal.querySelector('#tab-customize') as HTMLButtonElement;
+    customizeTab.click();
+    expect(document.activeElement?.id).toBe('tab-customize');
+    expect(customizeTab.getAttribute('tabindex')).toBe('0');
+
+    // ArrowRight advances to cheatsheet and moves focus
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(document.activeElement?.id).toBe('tab-cheatsheet');
+    expect(modal.querySelector('#tab-cheatsheet')?.classList.contains('active')).toBe(true);
+
+    // ArrowRight again advances to diagnostics
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(document.activeElement?.id).toBe('tab-diagnostics');
+    expect(modal.querySelector('#tab-diagnostics')?.classList.contains('active')).toBe(true);
+
+    // End jumps to last tab (license)
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    expect(document.activeElement?.id).toBe('tab-license');
+    expect(modal.querySelector('#tab-license')?.classList.contains('active')).toBe(true);
+
+    // Home jumps to first tab (customize)
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    expect(document.activeElement?.id).toBe('tab-customize');
+    expect(modal.querySelector('#tab-customize')?.classList.contains('active')).toBe(true);
   });
 
   it('successfully activates Pro license and unlocks all Pro tools', async () => {
@@ -402,6 +439,102 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     expect(document.activeElement).toBe(button);
     button.click();
     expect(document.getElementById('btn-help')).not.toBeNull();
+  });
+
+  it('incorporates pointerup release coordinates into committed strokes (B01)', () => {
+    app.state.isGlassMode = false;
+    app.state.currentTool = 'line';
+    const canvas = document.getElementById('main-canvas')!;
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 10, clientY: 10, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 30, clientY: 30 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 1, clientX: 80, clientY: 80 }));
+    const strokes = app.engine.getStrokes();
+    expect(strokes).toHaveLength(1);
+    const pts = strokes[0].points;
+    expect(pts[pts.length - 1]).toMatchObject({ x: 80, y: 80 });
+  });
+
+  it('ignores IME composing keys in canvas text input and shortcut capture (B05, B06)', () => {
+    app.state.isGlassMode = false;
+    app.promptTextInput({ x: 50, y: 50 });
+    const input = document.querySelector('.canvas-text-input') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    input.value = 'test';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    expect(document.querySelector('.canvas-text-input')).not.toBeNull();
+
+    // Shortcut capture ignores composing key
+    document.getElementById('btn-help')!.click();
+    app.startListeningForShortcut('pen', 'Smooth Pen');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', isComposing: true, bubbles: true }));
+    expect(app.activeListeningAction).toBe('pen');
+    app.cancelShortcutListening();
+  });
+
+  it('synchronizes cursor/laser state on Escape, restores Glass after Space hold, and clears laser trails (B07, B08, B11)', () => {
+    // B07: Escape from laser clears laser cursor and engine flag
+    app.state.isGlassMode = false;
+    app.state.currentTool = 'laser';
+    app.updateCursorStyle();
+    expect(app.engine.isLaserToolActive).toBe(true);
+    expect(document.body.style.cursor).toBe('none');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(app.state.currentTool).toBe('pen');
+    expect(app.engine.isLaserToolActive).toBe(false);
+    expect(document.body.style.cursor).toBe('crosshair');
+
+    // B08: Starting in Glass mode, Space hold/release preserves Glass mode
+    app.setGlassState(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ' }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }));
+    expect(app.state.isGlassMode).toBe(true);
+
+    // B11: Clear removes completed laser-only trail even with 0 permanent strokes
+    app.engine.addLaserPoint(10, 10, '#ff0000', 4);
+    app.engine.endLaserStroke();
+    expect((app.engine as any).laserStrokes.length).toBeGreaterThan(0);
+    app.handleClear();
+    expect((app.engine as any).laserStrokes.length).toBe(0);
+  });
+
+  it('prevents stale update checks and concurrent update installs, and cleans up rebind listeners (B16, B17, B18)', async () => {
+    // B18: Repeated start/cancel shortcut capture does not grow Lifecycle.cleanups
+    const initialCleanups = (app.scope as any).cleanups.size;
+    for (let i = 0; i < 10; i++) {
+      app.startListeningForShortcut('pen', 'Smooth Pen');
+      app.cancelShortcutListening();
+    }
+    expect((app.scope as any).cleanups.size).toBe(initialCleanups);
+
+    // B17 & B16: Stale check does not overwrite newer update, and installAppUpdate runs once
+    (window as any).__TAURI_INTERNALS__ = { invoke: vi.fn() };
+    try {
+      let resolveFirst!: (v: any) => void;
+      let resolveSecond!: (v: any) => void;
+      const downloadAndInstall = vi.fn(() => new Promise<void>(() => {}));
+      mockUpdaterCheck
+        .mockImplementationOnce(() => new Promise(r => { resolveFirst = r; }))
+        .mockImplementationOnce(() => new Promise(r => { resolveSecond = r; }));
+
+      const p1 = app.checkForAppUpdates(true);
+      await vi.waitFor(() => expect(typeof resolveFirst).toBe('function'));
+      const p2 = app.checkForAppUpdates(true);
+      await vi.waitFor(() => expect(typeof resolveSecond).toBe('function'));
+      resolveSecond({ version: '9.0.0', downloadAndInstall });
+      await p2;
+      resolveFirst(null);
+      await p1;
+
+      expect(app.updateCheckStatus.updateAvailable).toBe(true);
+      expect(app.updateCheckStatus.message).toContain('9.0.0');
+
+      // Overlapping install calls invoke downloadAndInstall only once
+      app.installAppUpdate();
+      app.installAppUpdate();
+      expect(downloadAndInstall).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (window as any).__TAURI_INTERNALS__;
+    }
   });
 
 });

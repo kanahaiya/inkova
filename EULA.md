@@ -10,7 +10,8 @@ PLEASE READ THIS END USER LICENSE AGREEMENT ("AGREEMENT") CAREFULLY BEFORE DOWNL
 Subject to the terms and conditions of this Agreement, Inkova grants you a revocable, non-exclusive, non-transferable, limited license to download, install, and execute the Software strictly in accordance with the terms of this Agreement and your applicable purchase or subscription plan.
 
 ### 2. License Scope & Permitted Use
-- **Personal & Commercial Use**: You may use Inkova for commercial presentations, software demonstrations, client meetings, streaming, webinars, recordings, and instructional materials.
+- **Personal & Educational Use**: Free tier users may use Inkova for personal presentations, education, and non-commercial streaming.
+- **Commercial Presenter Rights**: Pro license holders are authorized to use Inkova for commercial presentations, client demonstrations, webinars, and paid instructional recordings across up to 3 authorized personal machines.
 - **Enterprise Deployment**: Enterprise license holders are authorized to distribute and silently install Inkova across designated organization workstations in accordance with their purchased seat tiers.
 
 ### 3. Restrictions
@@ -22,7 +23,7 @@ Except as expressly permitted by this Agreement or applicable law, you may not:
 
 ### 4. Privacy & Telemetry Guarantee
 - **Local-First Design**: Inkova operates entirely on your local machine. Canvas coordinates, drawn strokes, shapes, and screen annotations are processed in-memory and are **never** transmitted to remote servers.
-- **Anonymous Telemetry**: Diagnostic and error crash reports are anonymized and strictly opt-in/opt-out via the application settings. No screen captures or presenter content are ever included in diagnostic bundles.
+- **Privacy & Diagnostics**: Diagnostic logs are stored locally on your device. When copied or exported, diagnostic reports undergo automated sanitization to minimize sensitive information (such as tokens, emails, and file paths). Users are advised to review diagnostic reports before sharing them; diagnostic data minimization is best-effort and is not a cryptographic guarantee of complete anonymity. No screen captures or presenter content are ever included in diagnostic bundles.
 
 ### 5. Intellectual Property
 All rights, title, and interest in and to Inkova (including but not limited to code, UI assets, logos, design architecture, and documentation) are and remain the exclusive intellectual property of the author.

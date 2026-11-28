@@ -48,7 +48,7 @@ const TOOLS: ToolDef[] = [
   { tool: 'rect', keycap: 'R', name: 'Rectangle', shortcut: 'R' },
   { tool: 'circle', keycap: 'O', name: 'Circle', shortcut: 'O' },
   { tool: 'step', keycap: 'B', name: 'Step Badge', shortcut: 'B' },
-  { tool: 'blur', keycap: 'X', name: 'Blur / Redact', shortcut: 'X' },
+  { tool: 'blur', keycap: 'X', name: 'Redact Mask', shortcut: 'X' },
   { tool: 'text', keycap: 'T', name: 'Text Note', shortcut: 'T' },
   { tool: 'eraser', keycap: 'E', name: 'Eraser', shortcut: 'E' },
 ];
@@ -342,7 +342,7 @@ export class Toolbar {
           </button>
 
           <!-- Style Popover Floating Menu -->
-          <div class="glass-popover style-popover ${this.activePopover === 'style' ? 'open' : ''}" id="style-popover">
+          <div class="glass-popover style-popover ${this.activePopover === 'style' ? 'open' : ''}" id="style-popover" ${this.activePopover === 'style' ? '' : 'hidden inert'} aria-hidden="${this.activePopover !== 'style'}">
             <div class="popover-title">Stroke Color & Width</div>
             <div class="color-palette-compact">
               ${this.colors.map(c => `
@@ -373,7 +373,7 @@ export class Toolbar {
           </button>
 
           <!-- Backdrop Popover Floating Menu -->
-          <div class="glass-popover backdrop-popover ${this.activePopover === 'backdrop' ? 'open' : ''}" id="backdrop-popover">
+          <div class="glass-popover backdrop-popover ${this.activePopover === 'backdrop' ? 'open' : ''}" id="backdrop-popover" ${this.activePopover === 'backdrop' ? '' : 'hidden inert'} aria-hidden="${this.activePopover !== 'backdrop'}">
             <div class="popover-title">Canvas Backdrop</div>
             <div class="backdrop-options">
               <button class="backdrop-option-btn ${this.state.backdrop === 'transparent' ? 'active' : ''}" data-backdrop="transparent">
@@ -599,8 +599,8 @@ export class Toolbar {
     let capturedPointerId: number | null = null;
 
     const onPointerDown = (e: PointerEvent) => {
-      // Only drag with primary mouse button (button === 0)
-      if (e.button !== 0) return;
+      // Only drag with primary mouse button (button === 0) and reject secondary pointers
+      if (e.button !== 0 || capturedPointerId !== null) return;
 
       // If user clicked the diamond collapse button, allow direct click without dragging
       if ((e.target as HTMLElement).closest('#btn-diamond-toggle')) {
@@ -631,6 +631,7 @@ export class Toolbar {
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerId !== capturedPointerId) return;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
 
@@ -660,6 +661,7 @@ export class Toolbar {
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerId !== capturedPointerId) return;
       if (capturedHandle && capturedPointerId !== null) {
         try {
           capturedHandle.releasePointerCapture(capturedPointerId);
