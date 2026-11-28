@@ -1,3 +1,4 @@
+import { escapeHtml } from './safety';
 import { ToolType, AppState, BackdropType } from '../types';
 import { LicenseManager } from '../licensing/licenseManager';
 
@@ -96,12 +97,13 @@ export class Toolbar {
     this.render();
     this.initDrag();
     this.initGlobalClick();
+    window.addEventListener('resize', () => { this.applyPosition(); this.notifyBounds(); });
   }
 
   private applyPosition() {
     if (this.state.toolbarPosition) {
-      this.container.style.left = `${this.state.toolbarPosition.left}px`;
-      this.container.style.top = `${this.state.toolbarPosition.top}px`;
+      this.container.style.left = `${Math.max(4, Math.min(this.state.toolbarPosition.left, window.innerWidth - this.container.offsetWidth - 4))}px`;
+      this.container.style.top = `${Math.max(4, Math.min(this.state.toolbarPosition.top, window.innerHeight - this.container.offsetHeight - 4))}px`;
       this.container.style.transform = 'none';
     } else {
       if (this.orientation === 'vertical') {
@@ -219,7 +221,7 @@ export class Toolbar {
 
   private getShortcutDisplay(action: string, fallback: string): string {
     const sc = this.state.shortcuts?.[action] || fallback;
-    return sc.toUpperCase();
+    return escapeHtml(sc.toUpperCase());
   }
 
   render() {

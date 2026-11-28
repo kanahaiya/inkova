@@ -4,7 +4,7 @@ export function eventToShortcutKey(e: KeyboardEvent): string {
   const parts: string[] = [];
   if (e.ctrlKey || e.metaKey) parts.push('ctrl');
   if (e.altKey) parts.push('alt');
-  if (e.shiftKey && (e.ctrlKey || e.altKey || e.metaKey)) parts.push('shift');
+  if (e.shiftKey && (e.ctrlKey || e.altKey || e.metaKey || /^[a-z]$/i.test(e.key))) parts.push('shift');
 
   const key = e.key.toLowerCase();
   if (['control', 'alt', 'shift', 'meta'].includes(key)) {
@@ -83,47 +83,23 @@ export class HotkeyManager {
           await unregisterAll();
         } catch {}
 
-        // Global shortcut to toggle Glass pass-through mode
-        await register('CommandOrControl+Shift+G', (event) => {
-          if (event.state === 'Pressed') {
-            this.onAction('toggle-glass');
+        const bindings: [string, ActionType][] = [
+          ['CommandOrControl+Shift+G', 'toggle-glass'],
+          ['CommandOrControl+Shift+H', 'toggle-tray'],
+          ['CommandOrControl+Shift+C', 'clear'],
+          ['CommandOrControl+Shift+A', 'escape'],
+          ['CommandOrControl+Shift+D', 'switch-display'],
+          ['CommandOrControl+Shift+Q', 'quit'],
+        ];
+        for (const [shortcut, action] of bindings) {
+          try {
+            await register(shortcut, (event) => {
+              if (event.state === 'Pressed') this.onAction(action);
+            });
+          } catch (error) {
+            console.warn(`Could not register ${shortcut}:`, error);
           }
-        });
-
-        // Global shortcut to toggle Show / Hide to System Tray
-        await register('CommandOrControl+Shift+H', (event) => {
-          if (event.state === 'Pressed') {
-            this.onAction('toggle-tray');
-          }
-        });
-
-        // Global shortcut to clear canvas
-        await register('CommandOrControl+Shift+C', (event) => {
-          if (event.state === 'Pressed') {
-            this.onAction('clear');
-          }
-        });
-
-        // Global shortcut to escape/reset and focus drawing
-        await register('CommandOrControl+Shift+A', (event) => {
-          if (event.state === 'Pressed') {
-            this.onAction('escape');
-          }
-        });
-
-        // Global shortcut to switch to next display screen
-        await register('CommandOrControl+Shift+D', (event) => {
-          if (event.state === 'Pressed') {
-            this.onAction('switch-display');
-          }
-        });
-
-        // Global emergency shortcut to quit Inkova from anywhere
-        await register('CommandOrControl+Shift+Q', (event) => {
-          if (event.state === 'Pressed') {
-            this.onAction('quit');
-          }
-        });
+        }
       }
     } catch (err) {
       console.warn('Global shortcuts registration skipped or unavailable:', err);
@@ -132,13 +108,35 @@ export class HotkeyManager {
 
   private attach() {
     window.addEventListener('keydown', (e) => {
-      // Don't trigger hotkeys if typing in an input
-      if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'TEXTAREA') {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const modal = document.querySelector('#help-modal:not(.hidden)');
+      if (modal) {
+        if (e.key === 'Tab') {
+          const items = Array.from(modal.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]'));
+          const first = items[0], last = items[items.length - 1];
+          if (first && (!modal.contains(document.activeElement) || (e.shiftKey ? document.activeElement === first : document.activeElement === last))) {
+            (e.shiftKey ? last : first).focus();
+            e.preventDefault();
+          }
+        }
+        if (e.key === 'Escape') {
+          this.onAction('escape');
+          e.preventDefault();
+        }
+        return;
+      }
+      if (target?.closest('input, textarea, select, [contenteditable="true"]') || e.isComposing) return;
+
+      if (target?.closest('button') && [' ', 'Enter', 'Tab'].includes(e.key)) return;
+
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z' && !this.shortcutLookup.has('ctrl+shift+z')) {
+        this.onAction('redo');
+        e.preventDefault();
         return;
       }
 
       // Hold Space for Temporary Glass (Click-Through)
-      if (e.code === 'Space' && !e.repeat && !this.isSpaceHeld) {
+      if (e.code === 'Space' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !this.isSpaceHeld) {
         this.isSpaceHeld = true;
         this.onTemporaryGlass(true);
         e.preventDefault();
@@ -146,7 +144,7 @@ export class HotkeyManager {
       }
 
       // Hold Tab for Radial Menu
-      if (e.code === 'Tab' && !e.repeat && !this.isTabHeld) {
+      if (e.code === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !this.isTabHeld) {
         this.isTabHeld = true;
         this.onRadialToggle(true);
         e.preventDefault();

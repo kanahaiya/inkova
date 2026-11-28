@@ -25,7 +25,12 @@ vi.mock('@tauri-apps/plugin-updater', () => ({
 }));
 
 describe('Inkova End-to-End Application Workflow Tests', () => {
+  let app: any;
   beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ activated: true, deactivated: true, instance: { id: 'test-instance' }, license_key: { status: 'active', expires_at: null } })
+    }));
     localStorage.clear();
     document.body.innerHTML = '<div id="app"></div>';
 
@@ -69,11 +74,12 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     LicenseManager.getInstance().reset();
 
     // Instantiate fresh InkovaApp
-    new InkovaApp();
+    app = new InkovaApp();
   });
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
     document.body.innerHTML = '';
   });
 
@@ -204,8 +210,8 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     expect(licenseInput).not.toBeNull();
     expect(activateBtn).not.toBeNull();
 
-    // Enter test demo bypass key
-    licenseInput.value = 'INKOVA-PRO-DEMO';
+    // Enter fixture license key
+    licenseInput.value = 'test-purchased-license';
     activateBtn.click();
 
     // Wait for async activation and the 1200ms re-render timeout
@@ -213,7 +219,7 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
 
     const license = LicenseManager.getInstance();
     expect(license.isPro()).toBe(true);
-    expect(license.getState().licenseKey).toBe('INKOVA-PRO-DEMO');
+    expect(license.getState().licenseKey).toBe('test-purchased-license');
 
     // Close modal via close button
     const closeBtn = modal.querySelector('#btn-close-help') as HTMLElement;
@@ -234,4 +240,53 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     const activeLaserBtn = document.querySelector('[data-tool="laser"]') as HTMLElement;
     expect(activeLaserBtn.classList.contains('active')).toBe(true);
   });
+  it('draws a real pointer gesture and restores it through undo/redo', () => {
+    app.state.isGlassMode = false;
+    const target = document.getElementById('main-canvas')!;
+    const event = (x: number, button = 0) => ({ target, button, clientX: x, clientY: 100, pressure: 0.5 });
+    app.onPointerDown(event(20));
+    app.onPointerMove(event(80));
+    app.onPointerUp(event(80));
+    expect(app.engine.getStrokes()).toHaveLength(1);
+    app.handleUndo();
+    expect(app.engine.getStrokes()).toHaveLength(0);
+    app.handleRedo();
+    expect(app.engine.getStrokes()).toHaveLength(1);
+  });
+
+  it('blocks drawing behind settings and restores glass mode after closing', () => {
+    app.openProModal();
+    expect(app.state.isGlassMode).toBe(false);
+    app.onPointerDown({ button: 0, target: document.getElementById('modal-container'), clientX: 10, clientY: 10 });
+    expect(app.isDrawing).toBe(false);
+    app.closeHelpModal();
+    expect(app.state.isGlassMode).toBe(true);
+  });
+
+  it('ignores right-click drawing and rejects restored locked tools', () => {
+    app.state.isGlassMode = false;
+    app.onPointerDown({ button: 2, target: document.body, clientX: 10, clientY: 10 });
+    expect(app.isDrawing).toBe(false);
+    app.state.currentTool = 'laser';
+    app.onPointerDown({ button: 0, target: document.body, clientX: 10, clientY: 10 });
+    expect(app.isDrawing).toBe(false);
+    expect(document.getElementById('help-modal')?.classList.contains('hidden')).toBe(false);
+  });
+
+  it('reports asynchronous export failure and permits retry', async () => {
+    const spy = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => callback(null));
+    await app.handleSnapshot();
+    expect(document.getElementById('toast')?.textContent).toBe('Failed to save snapshot');
+    expect(app.snapshotInProgress).toBe(false);
+    spy.mockRestore();
+  });
+
+  it('renders diagnostic messages as text instead of interpreting HTML', () => {
+    app.diagnostics.log('info', 'system', '<img src=x onerror=alert(1)>');
+    app.activeModalTab = 'diagnostics';
+    app.openModal();
+    expect(document.querySelector('.diag-msg img')).toBeNull();
+    expect(document.querySelector('.diag-logs-container')?.textContent).toContain('<img');
+  });
+
 });

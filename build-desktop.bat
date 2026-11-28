@@ -7,7 +7,7 @@ echo                  Inkova Local Desktop Build
 echo =====================================================================
 echo.
 
-cd /d "d:\WorkSpace\inkova"
+cd /d "%~dp0"
 
 echo [1/3] Running tests...
 call npm test
@@ -37,8 +37,8 @@ echo.
 echo =====================================================================
 echo  SUCCESS! Build completed successfully.
 echo  Your files are located at:
-echo    Executable: d:\WorkSpace\inkova\src-tauri\target\release\inkova.exe
-echo    Installer:  d:\WorkSpace\inkova\src-tauri\target\release\bundle\nsis\
+echo    Executable: %~dp0src-tauri\target\release\inkova.exe
+echo    Installer:  %~dp0src-tauri\target\release\bundle\nsis\
 echo =====================================================================
 echo.
 pause

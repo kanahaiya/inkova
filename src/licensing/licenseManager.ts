@@ -42,10 +42,16 @@ export class LicenseManager {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed === 'object') {
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             this.state = {
               ...this.state,
-              ...parsed
+              isPro: parsed.isPro === true,
+              licenseKey: typeof parsed.licenseKey === 'string' ? parsed.licenseKey : null,
+              instanceId: typeof parsed.instanceId === 'string' ? parsed.instanceId : null,
+              userEmail: typeof parsed.userEmail === 'string' ? parsed.userEmail : null,
+              userName: typeof parsed.userName === 'string' ? parsed.userName : null,
+              activatedAt: typeof parsed.activatedAt === 'string' ? parsed.activatedAt : null,
+              expiresAt: typeof parsed.expiresAt === 'string' ? parsed.expiresAt : null
             };
           }
         }
@@ -70,11 +76,14 @@ export class LicenseManager {
   }
 
   public isPro(): boolean {
-    return this.state.isPro;
+    const expiry = this.state.expiresAt;
+    return this.state.isPro === true && !!this.state.licenseKey && !!this.state.instanceId
+      && !['INKOVA-PRO-DEMO', 'DEMO-PRO-TEST-KEY'].includes(this.state.licenseKey.toUpperCase())
+      && (!expiry || (Number.isFinite(Date.parse(expiry)) && Date.parse(expiry) > Date.now()));
   }
 
   public isToolLocked(toolId: string): boolean {
-    if (this.state.isPro) return false;
+    if (this.isPro()) return false;
     return INKOVA_LICENSING_CONFIG.proTools.includes(toolId);
   }
 
@@ -84,34 +93,22 @@ export class LicenseManager {
 
   public getDeviceInstanceName(): string {
     if (typeof localStorage === 'undefined') return 'Windows PC';
-    let id = localStorage.getItem(INSTANCE_NAME_KEY);
-    if (!id) {
-      const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
-      id = `Inkova-PC-${rand}`;
-      localStorage.setItem(INSTANCE_NAME_KEY, id);
+    try {
+      let id = localStorage.getItem(INSTANCE_NAME_KEY);
+      if (!id) {
+        id = `Inkova-PC-${crypto.randomUUID()}`;
+        localStorage.setItem(INSTANCE_NAME_KEY, id);
+      }
+      return id;
+    } catch {
+      return 'Inkova PC';
     }
-    return id;
   }
 
   public async activate(rawKey: string): Promise<{ success: boolean; message: string }> {
     const key = rawKey.trim();
-    if (!key) {
+    if (!key || ['INKOVA-PRO-DEMO', 'DEMO-PRO-TEST-KEY'].includes(key.toUpperCase())) {
       return { success: false, message: 'Please enter a valid license key.' };
-    }
-
-    // Demo/Offline test bypass for instant local testing & review
-    if (key.toUpperCase() === 'INKOVA-PRO-DEMO' || key.toUpperCase() === 'DEMO-PRO-TEST-KEY') {
-      this.state = {
-        isPro: true,
-        licenseKey: key.toUpperCase(),
-        instanceId: 'demo-instance-id',
-        userEmail: 'demo@inkova.app',
-        userName: 'Demo Presenter',
-        activatedAt: new Date().toISOString(),
-        expiresAt: null
-      };
-      this.saveToStorage();
-      return { success: true, message: 'Demo Pro License activated successfully!' };
     }
 
     try {
@@ -126,6 +123,7 @@ export class LicenseManager {
           'Accept': 'application/json',
           'Content-Type': 'application/x-www-form-urlencoded'
         },
+        signal: AbortSignal.timeout(15000),
         body: body.toString()
       });
 
@@ -136,7 +134,9 @@ export class LicenseManager {
         return { success: false, message: errorMsg };
       }
 
-      if (data.activated) {
+      if (data.activated === true && typeof data.instance?.id === 'string' && data.instance.id
+        && data.license_key?.status === 'active'
+        && (!data.license_key.expires_at || Date.parse(data.license_key.expires_at) > Date.now())) {
         this.state = {
           isPro: true,
           licenseKey: key,
@@ -164,10 +164,8 @@ export class LicenseManager {
       return { success: false, message: 'No active license to deactivate.' };
     }
 
-    // If demo key, just clear local state
-    if (this.state.licenseKey.startsWith('DEMO-') || this.state.licenseKey.startsWith('INKOVA-PRO-DEMO')) {
-      this.reset();
-      return { success: true, message: 'License deactivated on this device.' };
+    if (!this.state.instanceId) {
+      return { success: false, message: 'Activation details are missing. Contact support to release this device.' };
     }
 
     try {
@@ -176,17 +174,22 @@ export class LicenseManager {
         body.append('license_key', this.state.licenseKey);
         body.append('instance_id', this.state.instanceId);
 
-        await fetch(`${INKOVA_LICENSING_CONFIG.apiBaseUrl}/deactivate`, {
+        const response = await fetch(`${INKOVA_LICENSING_CONFIG.apiBaseUrl}/deactivate`, {
           method: 'POST',
           headers: {
             'Accept': 'application/json',
             'Content-Type': 'application/x-www-form-urlencoded'
           },
+          signal: AbortSignal.timeout(15000),
           body: body.toString()
         });
+        const data = await response.json();
+        if (!response.ok || data.deactivated !== true) {
+          return { success: false, message: 'Could not release this device. Your license has been kept; please retry.' };
+        }
       }
-    } catch (e) {
-      console.warn('Deactivate remote call error (proceeding with local cleanup):', e);
+    } catch {
+      return { success: false, message: 'Unable to contact the license server. Your license has been kept; please retry.' };
     }
 
     this.reset();

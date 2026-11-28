@@ -118,3 +118,40 @@ describe('HotkeyManager dynamic shortcut customization', () => {
     expect(manager.getShortcuts().clear).toBe('k');
   });
 });
+
+
+describe('input isolation', () => {
+  it('does not dispatch drawing shortcuts inside settings and preserves Tab navigation', () => {
+    const onAction = vi.fn(), onToolSelect = vi.fn(), onRadialToggle = vi.fn();
+    new HotkeyManager({ onAction, onToolSelect, onRadialToggle, onTemporaryGlass: vi.fn(), onColorIndex: vi.fn(), onSizeDelta: vi.fn() });
+    document.body.innerHTML = '<div id="help-modal"><button id="first">First</button><button id="last">Last</button></div>';
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p' }));
+    expect(onAction).not.toHaveBeenCalled();
+    expect(onToolSelect).not.toHaveBeenCalled();
+    document.getElementById('last')!.focus();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab' }));
+    expect(onRadialToggle).not.toHaveBeenCalled();
+    expect(document.activeElement?.id).toBe('first');
+    document.body.innerHTML = '';
+  });
+
+  it('does not draw while editing content and supports the advertised alternate redo', () => {
+    const onAction = vi.fn(), onToolSelect = vi.fn();
+    new HotkeyManager({ onAction, onToolSelect, onRadialToggle: vi.fn(), onTemporaryGlass: vi.fn(), onColorIndex: vi.fn(), onSizeDelta: vi.fn() });
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    document.body.append(editable);
+    editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
+    expect(onToolSelect).not.toHaveBeenCalled();
+    editable.remove();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true }));
+    expect(onAction).toHaveBeenCalledWith('redo');
+  });
+});
+
+
+it('distinguishes Shift+letter while preserving punctuation shortcuts', () => {
+  expect(eventToShortcutKey(new KeyboardEvent('keydown', { key: 'P', shiftKey: true }))).toBe('shift+p');
+  expect(eventToShortcutKey(new KeyboardEvent('keydown', { key: '?', shiftKey: true }))).toBe('?');
+});

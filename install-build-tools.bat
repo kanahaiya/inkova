@@ -19,16 +19,17 @@ echo This will take a couple of minutes to download and configure.
 echo A progress dialog will show the installation status.
 echo.
 
-set INSTALLER_PATH=C:\Users\SKGUPTA\AppData\Local\Temp\WinGet\Microsoft.VisualStudio.2022.BuildTools.17.14.42\vs_BuildTools.exe
+set "INSTALLER_PATH=%TEMP%\vs_BuildTools.exe"
 
 if not exist "%INSTALLER_PATH%" (
     echo Downloading vs_BuildTools.exe...
     powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://aka.ms/vs/17/release/vs_BuildTools.exe' -OutFile '%TEMP%\vs_BuildTools.exe'"
-    set INSTALLER_PATH=%TEMP%\vs_BuildTools.exe
+    if errorlevel 1 exit /b 1
 )
 
 "%INSTALLER_PATH%" --passive --norestart --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended
 
+if errorlevel 1 exit /b %errorLevel%
 echo.
 echo =====================================================================
 echo    Installation Complete! You can now build Inkova.

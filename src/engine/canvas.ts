@@ -35,6 +35,8 @@ export class CanvasEngine {
 
     this.handleResize();
     window.addEventListener('resize', () => this.handleResize());
+    this.mainCanvas.addEventListener('contextrestored', () => this.handleResize());
+    this.fxCanvas.addEventListener('contextrestored', () => this.handleResize());
   }
 
   handleResize() {
@@ -413,11 +415,11 @@ export class CanvasEngine {
     this.scratchCtx.lineJoin = 'round';
     this.scratchCtx.globalAlpha = 1.0;
 
-    this.renderPen(this.scratchCtx, stroke);
+    this.renderPen(this.scratchCtx, { ...stroke, width: stroke.width * 2.2 });
     this.scratchCtx.restore();
 
     ctx.save();
-    ctx.globalAlpha = stroke.alpha || 0.38;
+    ctx.globalAlpha = stroke.alpha ?? 0.38;
     ctx.drawImage(this.scratchCanvas, 0, 0, w, h);
     ctx.restore();
   }
@@ -551,7 +553,7 @@ export class CanvasEngine {
 
     ctx.save();
     // Frosted glass redaction mask
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fillStyle = '#0f172a';
     ctx.fillRect(x, y, w, h);
 
     // Subtle clean border

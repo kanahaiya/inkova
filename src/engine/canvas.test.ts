@@ -238,4 +238,24 @@ describe('CanvasEngine', () => {
     expect(strokeRectCalled).toBe(true);
     expect(fillTextCalled).toBe(false);
   });
+  it('redacts with an opaque fill rather than revealing the underlying screen', () => {
+    const ctx = createMockContext() as any;
+    let paintedColor = '';
+    ctx.fillRect = () => { paintedColor = ctx.fillStyle; };
+    engine.renderSingleStroke(ctx, { id: 'secret', type: 'blur', points: [{ x: 0, y: 0 }, { x: 100, y: 100 }], color: '#ffffff', width: 4 });
+    expect(paintedColor).toBe('#0f172a');
+  });
+
+  it('preserves highlighter width and an explicitly transparent alpha', () => {
+    const scratch = (engine as any).scratchCtx;
+    let width = 0;
+    scratch.stroke = () => { width = scratch.lineWidth; };
+    const ctx = createMockContext() as any;
+    let alpha = -1;
+    ctx.drawImage = () => { alpha = ctx.globalAlpha; };
+    engine.renderSingleStroke(ctx, { id: 'highlight', type: 'highlighter', points: [{ x: 0, y: 0 }, { x: 100, y: 100 }], color: '#ffffff', width: 10, alpha: 0 });
+    expect(width).toBe(22);
+    expect(alpha).toBe(0);
+  });
+
 });

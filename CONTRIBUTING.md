@@ -7,9 +7,9 @@ First off, thank you for considering contributing to Inkova! It is community con
 ## 🛠️ Development Setup
 
 ### 1. Prerequisites
-- **Node.js**: `v18.0.0` or later (`node -v`)
+- **Node.js**: `24.x` (matching CI) (`node -v`)
 - **npm**: `v9.0.0` or later
-- **Rust**: `1.80+` with the `stable-msvc` toolchain (`rustc --version`)
+- **Rust**: a current stable toolchain supporting edition 2024 with the `stable-msvc` toolchain (`rustc --version`)
 - *(Windows)*: **Visual Studio 2022 C++ Build Tools** with the "Desktop development with C++" workload.
 
 ### 2. Clone and Install
@@ -38,7 +38,7 @@ npm install
 Inkova enforces high code quality with automated unit and end-to-end integration test suites:
 
 ```bash
-# Run all 57 tests across 9 test suites
+# Run all regression tests
 npm test
 
 # Run tests in watch mode

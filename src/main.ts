@@ -1,3 +1,4 @@
+import { escapeHtml, applySavedSettings, validShortcuts } from './ui/safety';
 import './styles.css';
 import { AppState, Point, Stroke, DEFAULT_SHORTCUTS } from './types';
 import { CanvasEngine } from './engine/canvas';
@@ -83,6 +84,9 @@ export class InkovaApp {
     shortcuts: { ...DEFAULT_SHORTCUTS }
   };
 
+  private snapshotInProgress = false;
+  private modalPreviousGlass: boolean | null = null;
+  private modalPreviousFocus: HTMLElement | null = null;
   private isDrawing = false;
   private activePoints: Point[] = [];
   private snapTimer: number | null = null;
@@ -94,6 +98,7 @@ export class InkovaApp {
 
   constructor() {
     this.loadSavedSettings();
+    if (this.license.isToolLocked(this.state.currentTool)) this.state.currentTool = 'pen';
     this.initDOM();
     this.initEngine();
     this.initUI();
@@ -108,7 +113,7 @@ export class InkovaApp {
       <div id="radial-container"></div>
       <div id="toolbar-container"></div>
       <div id="toast" class="toast hidden"></div>
-      <div id="help-modal" class="help-modal hidden">
+      <div id="help-modal" class="help-modal hidden" role="dialog" aria-modal="true" aria-label="Inkova Controls and Settings">
         <div class="help-content" id="modal-container"></div>
       </div>
     `;
@@ -230,6 +235,10 @@ export class InkovaApp {
         if (act === 'switch-display') this.handleSwitchNextDisplay();
         if (act === 'quit') this.handleQuit();
         if (act === 'escape') {
+          if (document.querySelector('#help-modal:not(.hidden)')) {
+            this.closeHelpModal();
+            return;
+          }
           this.closeHelpModal();
           this.radialMenu.cancel();
           if (this.state.isGlassMode) {
@@ -297,6 +306,7 @@ export class InkovaApp {
 
     // Right-click: if step badge, decrement; else cancel radial or erase
     window.addEventListener('contextmenu', (e) => {
+      if (document.querySelector('#help-modal:not(.hidden)')) return;
       if (this.state.currentTool === 'step') {
         e.preventDefault();
         this.state.stepCounter = Math.max(1, this.state.stepCounter - 1);
@@ -339,12 +349,17 @@ export class InkovaApp {
   }
 
   private onPointerDown(e: PointerEvent) {
+    if (e.button !== 0 || document.querySelector('#help-modal:not(.hidden)')) return;
     // Ignore clicks inside toolbar, radial menu, toast, or text input
     if ((e.target as HTMLElement).closest('#toolbar-container, #radial-container, .toast, .canvas-text-input')) {
       return;
     }
 
     if (this.state.isGlassMode) return;
+    if (this.license.isToolLocked(this.state.currentTool)) {
+      this.openProModal(this.state.currentTool);
+      return;
+    }
 
     this.isDrawing = true;
     const pt: Point = { x: e.clientX, y: e.clientY, pressure: e.pressure };
@@ -657,6 +672,7 @@ export class InkovaApp {
   }
 
   private async setGlassState(active: boolean, shouldFocus = true) {
+    if (document.querySelector('#help-modal:not(.hidden)')) active = false;
     this.state.isGlassMode = active;
     this.toolbar.updateState({ isGlassMode: active });
     this.updateGlassBanner();
@@ -706,7 +722,9 @@ export class InkovaApp {
     } catch {}
   }
 
-  private handleSnapshot() {
+  private async handleSnapshot() {
+    if (this.snapshotInProgress) return;
+    this.snapshotInProgress = true;
     try {
       const mergedCanvas = document.createElement('canvas');
       const w = window.innerWidth;
@@ -730,87 +748,79 @@ export class InkovaApp {
       // Draw any active laser annotations
       this.engine.renderLaserSnapshot(mCtx);
 
-      const dataUrl = mergedCanvas.toDataURL('image/png');
-
-      mergedCanvas.toBlob(async (blob) => {
-        if (!blob) return;
-
-        let savedNative = false;
-        try {
-          if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
-            const { save } = await import('@tauri-apps/plugin-dialog');
-            const { writeImage } = await import('@tauri-apps/plugin-clipboard-manager');
-            const { invoke } = await import('@tauri-apps/api/core');
-
-            const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-            const defaultPath = `inkova-snapshot-${timestamp}.png`;
-
-            try {
-              const arrayBuffer = await blob.arrayBuffer();
-              await writeImage(new Uint8Array(arrayBuffer));
-            } catch (clipErr) {
-              console.warn('Native clipboard write skipped:', clipErr);
-            }
-
-            const filePath = await save({
-              defaultPath,
-              filters: [{ name: 'PNG Image', extensions: ['png'] }]
-            });
-
-            if (filePath) {
-              const arrayBuffer = await blob.arrayBuffer();
-              await invoke('save_snapshot_native', {
-                path: filePath,
-                data: Array.from(new Uint8Array(arrayBuffer))
-              });
-              this.showToast('📸 Snapshot saved successfully!');
-            } else {
-              this.showToast('Snapshot save cancelled');
-            }
-            savedNative = true;
-          }
-        } catch (tauriErr) {
-          console.warn('Native snapshot handler failed, falling back to browser download:', tauriErr);
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        mergedCanvas.toBlob(result => result ? resolve(result) : reject(new Error('PNG encoding failed')), 'image/png');
+      });
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const filename = `inkova-snapshot-${timestamp}.png`;
+      let copied = false;
+      if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
+        const { save } = await import('@tauri-apps/plugin-dialog');
+        const { writeImage } = await import('@tauri-apps/plugin-clipboard-manager');
+        const { invoke } = await import('@tauri-apps/api/core');
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        try { await writeImage(bytes); copied = true; } catch (error) {
+          this.diagnostics.trackError('ui', error as Error);
         }
-
-        if (!savedNative) {
-          // Browser fallback: simulated <a> download and clipboard API
-          const a = document.createElement('a');
-          a.href = dataUrl;
-          const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-          a.download = `inkova-snapshot-${timestamp}.png`;
-          a.style.display = 'none';
-          document.body.appendChild(a);
-          a.click();
-          setTimeout(() => a.remove(), 200);
-
-          if (navigator.clipboard && 'ClipboardItem' in window) {
-            try {
-              window.focus();
-              await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-            } catch {}
-          }
-          this.showToast('📸 Snapshot exported as PNG!');
+        const filePath = await save({ defaultPath: filename, filters: [{ name: 'PNG Image', extensions: ['png'] }] });
+        if (!filePath) {
+          this.showToast(copied ? 'Copied to clipboard; file save cancelled' : 'Snapshot save cancelled; clipboard unavailable');
+          return;
         }
-        this.diagnostics.trackEvent('snapshot_exported');
-      }, 'image/png');
+        await invoke('save_snapshot_native', { path: filePath, data: Array.from(bytes) });
+        this.showToast(copied ? 'Snapshot saved and copied to clipboard' : 'Snapshot saved; clipboard unavailable');
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        try { a.click(); } finally {
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+        if (navigator.clipboard && 'ClipboardItem' in window) {
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            copied = true;
+          } catch { /* Downloads still work when clipboard permission is denied. */ }
+        }
+        this.showToast(copied ? 'PNG download started and copied to clipboard' : 'PNG download started; clipboard unavailable');
+      }
+      this.diagnostics.trackEvent('snapshot_exported');
     } catch (err) {
       console.error('Snapshot failed:', err);
       this.diagnostics.trackError('ui', err as Error);
       this.showToast('Failed to save snapshot');
+    } finally {
+      this.snapshotInProgress = false;
     }
   }
 
   private async toggleHelpModal() {
     const modal = document.getElementById('help-modal');
     if (!modal) return;
-    const isHidden = modal.classList.toggle('hidden');
-    if (!isHidden) {
-      await this.loadDisplays();
-      this.renderModalContent();
-    } else {
-      this.cancelShortcutListening();
+    if (!modal.classList.contains('hidden')) {
+      this.closeHelpModal();
+      return;
     }
+    this.openModal();
+    await this.loadDisplays();
+    if (!modal.classList.contains('hidden')) this.renderModalContent();
+  }
+
+  private openModal() {
+    const modal = document.getElementById('help-modal');
+    if (!modal) return;
+    if (modal.classList.contains('hidden')) {
+      this.modalPreviousGlass = this.state.isGlassMode;
+      this.modalPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    modal.classList.remove('hidden');
+    this.setGlassState(false);
+    this.renderModalContent();
+    document.getElementById('btn-close-help')?.focus();
   }
 
   private async loadDisplays() {
@@ -846,8 +856,7 @@ export class InkovaApp {
     this.activeModalTab = 'license';
     const modal = document.getElementById('help-modal');
     if (modal) {
-      modal.classList.remove('hidden');
-      this.renderModalContent();
+      this.openModal();
       if (toolName) {
         this.showToast(`💎 ${toolName.toUpperCase()} is a Inkova Pro feature`);
       }
@@ -858,6 +867,11 @@ export class InkovaApp {
     const modal = document.getElementById('help-modal');
     modal?.classList.add('hidden');
     this.cancelShortcutListening();
+    const previous = this.modalPreviousGlass;
+    this.modalPreviousGlass = null;
+    if (previous !== null) this.setGlassState(previous, false);
+    this.modalPreviousFocus?.focus();
+    this.modalPreviousFocus = null;
   }
 
   private renderModalContent() {
@@ -869,6 +883,7 @@ export class InkovaApp {
     const isDiagnostics = this.activeModalTab === 'diagnostics';
     const isLicense = this.activeModalTab === 'license';
 
+    const focusedId = container.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : '';
     container.innerHTML = `
       <div class="help-header">
         <div class="help-header-title">
@@ -880,7 +895,7 @@ export class InkovaApp {
           }
         </div>
         <div class="modal-updater-bar">
-          <span class="updater-status-text">${this.updateCheckStatus.message || 'v0.1.9'}</span>
+          <span class="updater-status-text">${escapeHtml(this.updateCheckStatus.message || 'v0.1.9')}</span>
           ${this.updateCheckStatus.updateAvailable
             ? `<button class="btn-install-update" id="btn-install-update">🚀 Install & Restart</button>`
             : `<button class="btn-check-update" id="btn-check-update" ${this.updateCheckStatus.checking ? 'disabled' : ''}>
@@ -913,6 +928,8 @@ export class InkovaApp {
         ${isCustomize ? this.renderCustomizeTab() : (isCheatsheet ? this.renderCheatsheetTab() : (isDiagnostics ? this.renderDiagnosticsTab() : this.renderLicenseTab()))}
       </div>
     `;
+
+    if (focusedId) document.getElementById(focusedId)?.focus();
 
     // Bind Close Button
     container.querySelector('#btn-close-help')?.addEventListener('click', () => {
@@ -997,7 +1014,17 @@ export class InkovaApp {
       });
 
       container.querySelector('#btn-deactivate-license')?.addEventListener('click', async () => {
-        await this.license.deactivate();
+        const result = await this.license.deactivate();
+        this.showToast(result.message);
+        if (!result.success) return;
+        this.state.currentTool = 'pen';
+        this.state.spotlightEnabled = false;
+        this.state.zoomEnabled = false;
+        this.engine.activeSpotlight = false;
+        this.engine.activeZoom = false;
+        this.updateCursorStyle();
+        this.toolbar.updateState(this.state);
+        this.saveSettings();
         this.toolbar?.render();
         this.renderModalContent();
       });
@@ -1157,7 +1184,7 @@ export class InkovaApp {
         <div class="display-pills">
           ${this.availableDisplays.map((d) => `
             <button class="display-pill ${d.is_current ? 'active' : ''}" data-display-id="${d.id}" title="${d.width}×${d.height} @ ${d.scale_factor}x">
-              ${d.name} (${d.width}×${d.height})
+              ${escapeHtml(d.name)} (${d.width}×${d.height})
             </button>
           `).join('')}
         </div>
@@ -1210,7 +1237,7 @@ export class InkovaApp {
               data-name="${item.name}"
               title="Click to rebind shortcut for ${item.name}"
             >
-              ${displayKey}
+              ${escapeHtml(displayKey)}
             </button>
           </div>
         `;
@@ -1251,7 +1278,7 @@ export class InkovaApp {
   private renderCheatsheetTab(): string {
     const getBadge = (id: string) => {
       const k = this.state.shortcuts[id] || DEFAULT_SHORTCUTS[id] || '-';
-      return `<kbd>${k.toUpperCase()}</kbd>`;
+      return `<kbd>${escapeHtml(k.toUpperCase())}</kbd>`;
     };
 
     return `
@@ -1403,13 +1430,13 @@ export class InkovaApp {
             ? entry.timestamp
             : date.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
           const badgeClass = entry.level === 'error' ? 'error' : (entry.level === 'warn' ? 'warn' : 'info');
-          const detailsStr = entry.details ? ` <span style="color:#64748b">${JSON.stringify(entry.details)}</span>` : '';
+          const detailsStr = entry.details ? ` <span style="color:#64748b">${escapeHtml(JSON.stringify(entry.details))}</span>` : '';
           return `
             <div class="diag-log-row">
-              <span class="diag-badge ${badgeClass}">${entry.level}</span>
-              <span class="diag-time">${timeStr}</span>
-              <span class="diag-category">[${entry.category}]</span>
-              <span class="diag-msg">${entry.message}${detailsStr}</span>
+              <span class="diag-badge ${badgeClass}">${escapeHtml(entry.level)}</span>
+              <span class="diag-time">${escapeHtml(timeStr)}</span>
+              <span class="diag-category">[${escapeHtml(entry.category)}]</span>
+              <span class="diag-msg">${escapeHtml(entry.message)}${detailsStr}</span>
             </div>
           `;
         }).join('');
@@ -1437,8 +1464,8 @@ export class InkovaApp {
 
           <div class="diag-card">
             <span class="diag-card-title">📦 Client Environment</span>
-            <span class="diag-metric">Inkova v${sys.appVersion}</span>
-            <span style="font-size:11px;color:#94a3b8">${sys.platform} · ${netStatus}</span>
+            <span class="diag-metric">Inkova v${escapeHtml(sys.appVersion)}</span>
+            <span style="font-size:11px;color:#94a3b8">${escapeHtml(sys.platform)} · ${netStatus}</span>
           </div>
         </div>
 
@@ -1446,9 +1473,9 @@ export class InkovaApp {
           <label class="diag-checkbox-label">
             <input type="checkbox" id="chk-telemetry-optin" ${isOptedIn ? 'checked' : ''} />
             <span>
-              <strong>Anonymous Telemetry & Error Reporting</strong> — Help improve Inkova reliability.
+              <strong>Local Activity Logging</strong> — Keep a local activity history for troubleshooting.
               <span style="display:block;font-size:11px;color:#94a3b8;margin-top:2px;">
-                Privacy Guarantee: Drawings, canvas coordinates, strokes, and screen contents are NEVER tracked or transmitted.
+                Activity logs stay on this device. Errors are still logged when this is off. Review reports before sharing.
               </span>
             </span>
           </label>
@@ -1498,11 +1525,11 @@ export class InkovaApp {
             <div style="margin-top:6px">
               <div class="license-info-row">
                 <span class="license-info-label">License Key</span>
-                <span class="license-info-val">${maskedKey}</span>
+                <span class="license-info-val">${escapeHtml(maskedKey)}</span>
               </div>
               <div class="license-info-row">
                 <span class="license-info-label">Registered Machine</span>
-                <span class="license-info-val">${instanceName}</span>
+                <span class="license-info-val">${escapeHtml(instanceName)}</span>
               </div>
               <div class="license-info-row">
                 <span class="license-info-label">Activation Date</span>
@@ -1563,7 +1590,7 @@ export class InkovaApp {
           </div>
           <div class="license-feedback" id="license-feedback"></div>
           <div class="license-demo-tip">
-            Demo testing? Enter <code>INKOVA-PRO-DEMO</code> to test Pro mode locally.
+            Enter the license key supplied with your purchase.
           </div>
         </div>
       </div>
@@ -1581,7 +1608,7 @@ export class InkovaApp {
       }
 
       e.preventDefault();
-      e.stopPropagation();
+      e.stopImmediatePropagation();
 
       if (e.key === 'Escape') {
         this.cancelShortcutListening();
@@ -1609,6 +1636,11 @@ export class InkovaApp {
   }
 
   private updateShortcut(actionId: string, newKey: string) {
+    if (['space', 'tab', 'escape', 'ctrl+q', 'alt+f4'].includes(newKey)) {
+      this.showToast('That shortcut is reserved for navigation or recovery.');
+      this.renderModalContent();
+      return;
+    }
     const conflictingAction = Object.keys(this.state.shortcuts).find(
       (k) => k !== actionId && this.state.shortcuts[k].toLowerCase() === newKey.toLowerCase()
     );
@@ -1661,19 +1693,12 @@ export class InkovaApp {
       const saved = localStorage.getItem('inkova_settings');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.activeColor) this.state.activeColor = parsed.activeColor;
-        if (parsed.activeWidth) this.state.activeWidth = parsed.activeWidth;
-        if (parsed.currentTool) this.state.currentTool = parsed.currentTool;
-        if (parsed.backdrop) this.state.backdrop = parsed.backdrop;
-        if (typeof parsed.snapEnabled === 'boolean') this.state.snapEnabled = parsed.snapEnabled;
-        if (parsed.toolbarOrientation) this.state.toolbarOrientation = parsed.toolbarOrientation;
-        if (parsed.toolbarPosition) this.state.toolbarPosition = parsed.toolbarPosition;
-        if (parsed.shortcuts) this.state.shortcuts = { ...DEFAULT_SHORTCUTS, ...parsed.shortcuts };
+        applySavedSettings(this.state, parsed);
       }
 
       const savedShortcuts = localStorage.getItem('inkova_shortcuts');
       if (savedShortcuts) {
-        this.state.shortcuts = { ...DEFAULT_SHORTCUTS, ...JSON.parse(savedShortcuts) };
+        this.state.shortcuts = validShortcuts(JSON.parse(savedShortcuts));
       }
     } catch (e) {
       console.warn('Failed to load settings from localStorage:', e);

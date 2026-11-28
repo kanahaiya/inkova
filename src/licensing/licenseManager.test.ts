@@ -1,8 +1,13 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { LicenseManager } from './licenseManager';
 
 describe('LicenseManager (Lemon Squeezy Integration)', () => {
+  afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ activated: true, deactivated: true, instance: { id: 'test-instance' }, license_key: { status: 'active', expires_at: null } })
+    }));
     localStorage.clear();
     const mgr = LicenseManager.getInstance();
     mgr.reset();
@@ -25,12 +30,12 @@ describe('LicenseManager (Lemon Squeezy Integration)', () => {
     expect(mgr.isToolLocked('step')).toBe(true);
   });
 
-  it('activates Pro via demo key and unlocks all tools', async () => {
+  it('activates Pro via provider response and unlocks all tools', async () => {
     const mgr = LicenseManager.getInstance();
-    const result = await mgr.activate('INKOVA-PRO-DEMO');
+    const result = await mgr.activate('test-purchased-license');
     expect(result.success).toBe(true);
     expect(mgr.isPro()).toBe(true);
-    expect(mgr.getState().licenseKey).toBe('INKOVA-PRO-DEMO');
+    expect(mgr.getState().licenseKey).toBe('test-purchased-license');
 
     // All tools should now be unlocked
     expect(mgr.isToolLocked('laser')).toBe(false);
@@ -49,7 +54,7 @@ describe('LicenseManager (Lemon Squeezy Integration)', () => {
 
   it('deactivates license and re-locks Pro tools', async () => {
     const mgr = LicenseManager.getInstance();
-    await mgr.activate('INKOVA-PRO-DEMO');
+    await mgr.activate('test-purchased-license');
     expect(mgr.isPro()).toBe(true);
 
     const deact = await mgr.deactivate();
@@ -65,4 +70,39 @@ describe('LicenseManager (Lemon Squeezy Integration)', () => {
     expect(name1).toBe(name2);
     expect(name1.startsWith('Inkova-PC-')).toBe(true);
   });
+  it('rejects former demo keys without contacting the provider', async () => {
+    expect((await LicenseManager.getInstance().activate('INKOVA-PRO-DEMO')).success).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps activation details when releasing a device fails', async () => {
+    const mgr = LicenseManager.getInstance();
+    await mgr.activate('purchased-key');
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'Unavailable' }) } as Response);
+    expect((await mgr.deactivate()).success).toBe(false);
+    expect(mgr.isPro()).toBe(true);
+    expect(mgr.getState().instanceId).toBe('test-instance');
+  });
+
+  it('keeps the license on network failure so deactivation can be retried', async () => {
+    const mgr = LicenseManager.getInstance();
+    await mgr.activate('purchased-key');
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'));
+    expect((await mgr.deactivate()).success).toBe(false);
+    expect(mgr.isPro()).toBe(true);
+    expect((await mgr.deactivate()).success).toBe(true);
+    expect(mgr.isPro()).toBe(false);
+  });
+
+  it.each([
+    { activated: true },
+    { activated: true, instance: { id: 'id' }, license_key: { status: 'disabled' } },
+    { activated: true, instance: { id: 'id' }, license_key: { status: 'active', expires_at: '2020-01-01' } },
+  ])('rejects incomplete or invalid entitlement responses: %j', async response => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => response } as Response);
+    const mgr = LicenseManager.getInstance();
+    expect((await mgr.activate('purchased-key')).success).toBe(false);
+    expect(mgr.isPro()).toBe(false);
+  });
+
 });
