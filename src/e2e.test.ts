@@ -489,12 +489,13 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }));
     expect(app.state.isGlassMode).toBe(true);
 
-    // B11: Clear removes completed laser-only trail even with 0 permanent strokes
+    // B11 + N02/N05: Clear removes completed laser-only trail and shows toast feedback
     app.engine.addLaserPoint(10, 10, '#ff0000', 4);
     app.engine.endLaserStroke();
     expect((app.engine as any).laserStrokes.length).toBeGreaterThan(0);
     app.handleClear();
     expect((app.engine as any).laserStrokes.length).toBe(0);
+    expect(document.getElementById('toast')?.textContent).toContain('Laser trails cleared');
   });
 
   it('prevents stale update checks and concurrent update installs, and cleans up rebind listeners (B16, B17, B18)', async () => {

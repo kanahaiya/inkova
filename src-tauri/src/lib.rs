@@ -107,7 +107,20 @@ async fn save_snapshot_native(
         }
     }
 
-    std::fs::write(&file_path, &data).map_err(|e| format!("Failed to write snapshot file: {}", e))?;
+    let temp_name = format!(
+        ".{}.tmp-{}",
+        file_path.file_name().and_then(|n| n.to_str()).unwrap_or("snapshot"),
+        std::process::id()
+    );
+    let temp_path = file_path.with_file_name(temp_name);
+    if let Err(e) = std::fs::write(&temp_path, &data) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(format!("Failed to write snapshot file: {}", e));
+    }
+    if let Err(e) = std::fs::rename(&temp_path, &file_path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(format!("Failed to finalize snapshot file: {}", e));
+    }
     Ok(true)
 }
 
@@ -282,7 +295,6 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -378,7 +390,8 @@ pub fn run() {
                     }
                     id if id.starts_with("disp_") => {
                         if let Ok(idx) = id.trim_start_matches("disp_").parse::<usize>() {
-                            let _ = switch_display(app.clone(), idx);
+                            let state: tauri::State<SharedOverlayState> = app.state();
+                            let _ = switch_display(state, app.clone(), idx);
                         }
                     }
                     _ => {}

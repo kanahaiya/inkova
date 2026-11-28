@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { CanvasEngine } from './canvas';
 import { Stroke } from '../types';
 
@@ -294,6 +294,21 @@ describe('CanvasEngine', () => {
       text: 'This is a very long annotation note'
     });
     expect(engine.eraseAt({ x: 390, y: 95 }, 24)).toBe(true);
+  });
+
+  it('does not accumulate duplicate laserPoints during laser strokes (N08) and resets scratch transform on resize (N09)', () => {
+    const setTransform = vi.fn();
+    (engine as any).mainCtx.setTransform = setTransform;
+    (engine as any).fxCtx.setTransform = setTransform;
+    (engine as any).scratchCtx.setTransform = setTransform;
+    engine.handleResize();
+    engine.handleResize();
+    expect(setTransform).toHaveBeenCalledTimes(6);
+
+    engine.addLaserPoint(10, 10, '#ef4444', 4);
+    engine.addLaserPoint(40, 40, '#ef4444', 4);
+    expect((engine as any).laserPoints).toHaveLength(0);
+    expect(engine.hasLaserStrokes()).toBe(true);
   });
 
 });

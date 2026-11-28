@@ -1,10 +1,18 @@
 import { defineConfig } from "vite";
+import { readFileSync } from "node:fs";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
+const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version),
+  },
+  build: {
+    sourcemap: "hidden" as const,
+  },
   // @ts-ignore vitest config
   test: {
     environment: 'happy-dom'

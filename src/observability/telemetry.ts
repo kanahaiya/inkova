@@ -1,4 +1,6 @@
 import { sanitizeDiagnostics } from './sanitize';
+declare const __APP_VERSION__: string | undefined;
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.9';
 export type LogLevel = 'info' | 'warn' | 'error';
 export type LogCategory = 'system' | 'canvas' | 'ui' | 'update' | 'crash' | 'perf';
 
@@ -29,7 +31,7 @@ const MAX_LOG_ENTRIES = 60;
 export class DiagnosticsManager {
   private static instance: DiagnosticsManager | null = null;
   private logs: TelemetryLogEntry[] = [];
-  private appVersion = '0.1.6';
+  private appVersion = APP_VERSION;
   private initialized = false;
   private optIn = true;
 
@@ -179,9 +181,13 @@ export class DiagnosticsManager {
       }
     }
 
+    const rawUa = isBrowser ? navigator.userAgent : 'Node.js';
+    const engineMatch = rawUa.match(/(?:Edg|Chrome|Firefox|Safari)\/\d+/);
+    const summarizedUa = engineMatch ? `${navigator.platform || 'Unknown'} (${engineMatch[0]})` : (isBrowser ? (navigator.platform || 'WebView') : 'Node.js');
+
     return {
       appVersion: this.appVersion,
-      userAgent: isBrowser ? navigator.userAgent : 'Node.js',
+      userAgent: summarizedUa,
       screenResolution: isBrowser && window.screen ? `${window.screen.width}x${window.screen.height}` : 'unknown',
       windowSize: isBrowser ? `${window.innerWidth}x${window.innerHeight}` : 'unknown',
       devicePixelRatio: isBrowser ? (window.devicePixelRatio || 1) : 1,

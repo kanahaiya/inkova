@@ -12,6 +12,9 @@ import { DiagnosticsManager } from './observability/telemetry';
 import { LicenseManager } from './licensing/licenseManager';
 import { INKOVA_LICENSING_CONFIG } from './licensing/config';
 
+declare const __APP_VERSION__: string | undefined;
+const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.9';
+
 interface ShortcutItemDef {
   id: string;
   name: string;
@@ -166,7 +169,7 @@ export class InkovaApp {
     this.mainCanvas = document.getElementById('main-canvas') as HTMLCanvasElement;
     this.fxCanvas = document.getElementById('fx-canvas') as HTMLCanvasElement;
     this.toastEl = document.getElementById('toast') as HTMLElement;
-    this.diagnostics.init('0.1.9');
+    this.diagnostics.init(APP_VERSION);
     this.diagnostics.attachCanvasListeners(this.mainCanvas);
     this.diagnostics.attachCanvasListeners(this.fxCanvas);
     this.renderModalContent();
@@ -585,10 +588,10 @@ export class InkovaApp {
 
   // Hold-to-Snap Feature (Apple Notes / Procreate style)
   private startSnapHoldTimer() {
-    this.clearSnapHoldTimer();
     if (!this.state.snapEnabled || (this.state.currentTool !== 'pen' && this.state.currentTool !== 'arrow')) {
       return;
     }
+    this.clearSnapHoldTimer();
 
     this.snapTimer = this.scope.timeout(() => {
       if (this.isDrawing && this.activePoints.length >= 8) {
@@ -749,9 +752,16 @@ export class InkovaApp {
   private handleClear() {
     this.cancelGesture();
     this.dismissToast();
+    const hadLaser = this.engine.hasLaserStrokes();
     this.engine.clearLaserStrokes();
     const current = this.engine.getStrokes();
-    if (current.length === 0) return;
+    if (current.length === 0) {
+      if (hadLaser) {
+        this.diagnostics.trackEvent('laser_cleared');
+        this.showToast('Laser trails cleared');
+      }
+      return;
+    }
 
     this.history.recordClear(current);
     this.engine.setStrokes([]);
@@ -995,7 +1005,7 @@ export class InkovaApp {
           }
         </div>
         <div class="modal-updater-bar">
-          <span class="updater-status-text">${escapeHtml(this.updateCheckStatus.message || 'v0.1.9')}</span>
+          <span class="updater-status-text">${escapeHtml(this.updateCheckStatus.message || `v${APP_VERSION}`)}</span>
           ${this.updateCheckStatus.updateAvailable
             ? `<button class="btn-install-update" id="btn-install-update" ${this.updateCheckStatus.checking ? 'disabled' : ''}>${this.updateCheckStatus.checking ? 'Installing...' : '🚀 Install & Restart'}</button>`
             : `<button class="btn-check-update" id="btn-check-update" ${this.updateCheckStatus.checking ? 'disabled' : ''}>
@@ -1916,10 +1926,9 @@ export class InkovaApp {
         if (visible) {
           await win.hide();
         } else {
+          await this.setGlassState(false, false);
           await win.show();
-          await win.setIgnoreCursorEvents(false);
           await win.setFocus();
-          this.setGlassState(false);
         }
         return;
       }

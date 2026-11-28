@@ -57,17 +57,29 @@ export class CanvasEngine {
     this.mainCanvas.height = h * this.dpr;
     this.mainCanvas.style.width = `${w}px`;
     this.mainCanvas.style.height = `${h}px`;
-    this.mainCtx.scale(this.dpr, this.dpr);
+    if (typeof this.mainCtx.setTransform === 'function') {
+      this.mainCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    } else {
+      this.mainCtx.scale(this.dpr, this.dpr);
+    }
 
     this.fxCanvas.width = w * this.dpr;
     this.fxCanvas.height = h * this.dpr;
     this.fxCanvas.style.width = `${w}px`;
     this.fxCanvas.style.height = `${h}px`;
-    this.fxCtx.scale(this.dpr, this.dpr);
+    if (typeof this.fxCtx.setTransform === 'function') {
+      this.fxCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    } else {
+      this.fxCtx.scale(this.dpr, this.dpr);
+    }
 
     this.scratchCanvas.width = w * this.dpr;
     this.scratchCanvas.height = h * this.dpr;
-    this.scratchCtx.scale(this.dpr, this.dpr);
+    if (typeof this.scratchCtx.setTransform === 'function') {
+      this.scratchCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    } else {
+      this.scratchCtx.scale(this.dpr, this.dpr);
+    }
 
     this.redrawAll();
   }
@@ -141,16 +153,6 @@ export class CanvasEngine {
     };
     this.laserStrokes.push(newStroke);
     this.activeLaserStroke = newStroke;
-
-    // Backward compatibility for laserPoints
-    this.laserPoints.push({
-      x,
-      y,
-      createdAt: performance.now(),
-      color: strokeColor,
-      width: strokeWidth
-    });
-
     this.wakeAnimationLoop();
   }
 
@@ -170,16 +172,6 @@ export class CanvasEngine {
     }
 
     pts.push({ x, y, pressure: 1, time: performance.now() });
-
-    // Backward compatibility for laserPoints
-    this.laserPoints.push({
-      x,
-      y,
-      createdAt: performance.now(),
-      color: strokeColor,
-      width: strokeWidth
-    });
-
     this.wakeAnimationLoop();
   }
 
@@ -198,6 +190,10 @@ export class CanvasEngine {
     this.laserPoints = this.laserPoints.filter(point => point.createdAt < active.createdAt);
     this.activeLaserStroke = null;
     this.wakeAnimationLoop();
+  }
+
+  hasLaserStrokes(): boolean {
+    return this.laserStrokes.length > 0;
   }
 
   clearLaserStrokes() {
@@ -907,6 +903,21 @@ export class CanvasEngine {
       size,
       size
     );
+
+    // Composite live preview stroke and laser trails inside the magnified lens (N03)
+    if (this._activePreviewStroke || this.laserStrokes.length > 0) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-x, -y);
+      if (this._activePreviewStroke) {
+        this.renderSingleStroke(ctx, this._activePreviewStroke);
+      }
+      if (this.laserStrokes.length > 0) {
+        this.renderLaserTrail(ctx, performance.now());
+      }
+      ctx.restore();
+    }
 
     ctx.restore();
 
