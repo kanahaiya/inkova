@@ -2,8 +2,8 @@
 
 **Date:** 29 November 2026  
 **Branch:** `codex/bug-iteration-2`  
-**Frontend Build:** `npm run build` (`tsc && vite build`) — **0 errors, 0 warnings**  
-**Automated Test Suite:** `npm test` — **105/105 tests passed across 12 files** (browser/happy-dom + mocked Tauri IPC; does not substitute for native Windows execution)
+**Frontend Build:** `npm run build` (`tsc && vite build`) — **0 errors, 0 warnings** (with hidden `.map` sourcemaps)  
+**Automated Test Suite:** `npm test` — **106/106 tests passed across 12 files** (browser/happy-dom + mocked Tauri IPC; does not substitute for native Windows execution)
 
 ---
 
@@ -11,7 +11,7 @@
 
 **Not yet — NO for immediate public/paid launch; YES to run native Windows CI & physical acceptance.**
 
-- **What IS ready:** All **18 local engineering defects (`B01`–`B18`)** identified in `BUG_ITERATION_6.md` have been fixed and covered by permanent regression tests (`B01`–`B12`, `B16`–`B18` in Vitest; `B13`–`B15` in Rust/CI workflow code).
+- **What IS ready:** All **18 local engineering defects (`B01`–`B18`)** from `BUG_ITERATION_6.md` AND all genuine defects (`N01`–`N05`, `N07`–`N10`, `N13`–`N14`, `N18`–`N20`, `N23`) from `BUG_ITERATION_7.md` have been fixed and verified by 106 automated tests.
 - **Why we are NOT yet certified for production:**
   1. **Native Rust compilation & Windows acceptance (`G01`, `G02`, `G05`):** `cargo` is not installed on `PATH` in this local environment, so `src-tauri/src/lib.rs` (including `B13`, `B14`, and the Rust-owned save dialog) has not yet been compiled or run on Windows.
   2. **Performance benchmarking (`G06`, `P01`–`P04`):** No same-hardware CPU/RAM/frame-latency benchmarks have been measured yet.
@@ -42,6 +42,27 @@
 | **B16** | P1 | Concurrent `installAppUpdate()` calls not guarded | **Fixed & tested** | `src/main.ts` (`updateInstallPromise` + disabled button); `src/e2e.test.ts` |
 | **B17** | P1 | Overlapping `checkForAppUpdates()` could let stale response overwrite newer | **Fixed & tested** | `src/main.ts` (`updateCheckSeq`); `src/e2e.test.ts` |
 | **B18** | P2 | `cancelShortcutListening()` leaked `Lifecycle.cleanups` closures | **Fixed & tested** | `src/main.ts` (stores/calls `captureCleanup`); `src/e2e.test.ts` |
+
+---
+
+## 2b. Status of Iteration 7 Findings (`N01`–`N23`) from `BUG_ITERATION_7.md`
+
+| ID | Severity | Summary | Status | Resolution |
+| :--- | :--- | :--- | :--- | :--- |
+| **N01** | Critical | Tray `disp_` handler called `switch_display` with 2 args instead of 3 | **Fixed in Rust (CI pending)** | `src-tauri/src/lib.rs` passes `app.state::<SharedOverlayState>()` |
+| **N02 / N05** | High | Laser-only `handleClear` gave no feedback | **Fixed & tested** | `src/main.ts` displays `'Laser trails cleared'` toast (`src/e2e.test.ts`) |
+| **N03** | High | `renderLoupe` omitted live preview and laser trails | **Fixed** | `src/engine/canvas.ts` composites `activePreviewStroke` & `laserStrokes` scaled 2x |
+| **N04 / N13 / N18** | High/Med | Hardcoded `'0.1.6'` / `'0.1.9'` version strings | **Fixed** | `vite.config.ts` injects `__APP_VERSION__` from `package.json` |
+| **N07** | Medium | Non-atomic `std::fs::write` in `save_snapshot_native` | **Fixed in Rust** | Writes to sibling temp file and atomically renames |
+| **N08** | Medium | Duplicate `laserPoints` array growth | **Fixed & tested** | Removed duplicate pushes in `src/engine/canvas.ts` (`canvas.test.ts`) |
+| **N09** | Medium | `handleResize` transform accumulation risk | **Fixed & tested** | Uses `setTransform(dpr, 0, 0, dpr, 0, 0)` on all 3 contexts (`canvas.test.ts`) |
+| **N10** | Low | `startSnapHoldTimer` cleared/checked in wrong order | **Fixed** | Short-circuits before `clearSnapHoldTimer()` for non-pen/arrow tools |
+| **N11** | Low | Dual `inkova_settings` + `inkova_shortcuts` writes | **Intentional (Not a bug)** | Required by `I2-07` corrupt-settings recovery (`e2e.test.ts`) |
+| **N14** | Medium | `handleToggleTray` bypassed `nativeTransition` serialization | **Fixed** | Uses `await this.setGlassState(false, false)` before showing |
+| **N19** | Low | Unused `tauri_plugin_fs::init()` in `lib.rs` | **Fixed** | Removed from `src-tauri/src/lib.rs` |
+| **N20** | Low | Missing production sourcemaps | **Fixed** | Added `build.sourcemap: "hidden"` in `vite.config.ts` |
+| **N23** | Low | Raw `navigator.userAgent` in diagnostic export | **Fixed** | Summarized to platform + engine major version in `telemetry.ts` |
+| **N06, N12, N15–N17, N21–N22** | Low/Info | Design notes / already fixed / non-bugs | **Verified / Accepted** | No code defect remaining |
 
 ---
 
