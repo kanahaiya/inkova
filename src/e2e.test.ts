@@ -78,6 +78,7 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
   });
 
   afterEach(() => {
+    app.dispose();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     document.body.innerHTML = '';
@@ -287,6 +288,120 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     app.openModal();
     expect(document.querySelector('.diag-msg img')).toBeNull();
     expect(document.querySelector('.diag-logs-container')?.textContent).toContain('<img');
+  });
+
+  const pointer = (pointerId = 1, x = 20) => ({ target: document.getElementById('main-canvas'), pointerId, button: 0, clientX: x, clientY: 30 });
+
+  it('cancels a held gesture before opening a modal', () => {
+    app.state.isGlassMode = false;
+    app.onPointerDown(pointer());
+    app.openModal();
+    app.onPointerMove(pointer(1, 100));
+    app.onPointerUp(pointer());
+    expect(app.engine.getStrokes()).toHaveLength(0);
+    expect(app.engine.activePreviewStroke).toBeNull();
+    expect(app.isDrawing).toBe(false);
+  });
+
+  it('Escape discards ink and rolls back an unfinished erase gesture', () => {
+    app.state.isGlassMode = false;
+    app.onPointerDown(pointer());
+    app.hotkeyManager.onAction('escape');
+    app.onPointerUp(pointer());
+    expect(app.engine.getStrokes()).toHaveLength(0);
+    app.onPointerDown(pointer());
+    app.onPointerMove(pointer(1, 100));
+    app.onPointerUp(pointer());
+    app.state.currentTool = 'eraser';
+    app.onPointerDown(pointer());
+    expect(app.engine.getStrokes()).toHaveLength(0);
+    app.hotkeyManager.onAction('escape');
+    expect(app.engine.getStrokes()).toHaveLength(1);
+    app.handleUndo();
+    expect(app.engine.getStrokes()).toHaveLength(0);
+  });
+
+  it('ignores unrelated pointers and cancels the owner on pointercancel', () => {
+    app.state.isGlassMode = false;
+    app.onPointerDown(pointer(10));
+    app.onPointerMove(pointer(11, 999));
+    app.onPointerUp(pointer(11));
+    expect(app.isDrawing).toBe(true);
+    expect(app.engine.activePreviewStroke.points).toHaveLength(1);
+    window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 10 }));
+    expect(app.isDrawing).toBe(false);
+    expect(app.engine.getStrokes()).toHaveLength(0);
+  });
+
+  it('returns modal focus to the replacement toolbar control', () => {
+    document.getElementById('btn-help')!.focus();
+    app.openModal();
+    expect(document.activeElement?.id).toBe('btn-close-help');
+    app.closeHelpModal();
+    expect(document.activeElement?.id).toBe('btn-help');
+  });
+
+  it('preserves a dialog draft and text selection during asynchronous rerender', () => {
+    app.openProModal();
+    const input = document.getElementById('input-license-key') as HTMLInputElement;
+    input.value = 'unfinished-entry';
+    input.focus();
+    input.setSelectionRange(2, 7);
+    app.renderModalContent();
+    const replacement = document.getElementById('input-license-key') as HTMLInputElement;
+    expect(replacement.value).toBe('unfinished-entry');
+    expect(document.activeElement).toBe(replacement);
+    expect([replacement.selectionStart, replacement.selectionEnd]).toEqual([2, 7]);
+  });
+
+  it('recovers independent shortcut settings when general settings are corrupt', () => {
+    localStorage.setItem('inkova_settings', '{broken');
+    localStorage.setItem('inkova_shortcuts', JSON.stringify({ pen: 'j' }));
+    app.loadSavedSettings();
+    expect(app.state.shortcuts.pen).toBe('j');
+  });
+
+  it('provides Undo Clear without creating duplicate history states', () => {
+    app.state.isGlassMode = false;
+    app.onPointerDown(pointer());
+    app.onPointerUp(pointer());
+    app.handleClear();
+    const button = document.querySelector<HTMLButtonElement>('#toast button')!;
+    expect(button.textContent).toBe('Undo Clear');
+    button.click();
+    expect(app.engine.getStrokes()).toHaveLength(1);
+    app.handleUndo();
+    expect(app.engine.getStrokes()).toHaveLength(0);
+    app.handleRedo();
+    expect(app.engine.getStrokes()).toHaveLength(1);
+  });
+
+  it('invalidates clear recovery after a new gesture', () => {
+    app.state.isGlassMode = false;
+    app.onPointerDown(pointer()); app.onPointerUp(pointer()); app.handleClear();
+    app.onPointerDown(pointer(1, 100)); app.onPointerUp(pointer());
+    expect(document.querySelector('#toast button')).toBeNull();
+    expect(app.history.canUndoClear()).toBe(false);
+  });
+
+  it('removes event listeners and timers when the application is disposed', () => {
+    const handler = vi.spyOn(app, 'onPointerDown');
+    app.dispose();
+    window.dispatchEvent(new PointerEvent('pointerdown', { button: 0 }));
+    expect(handler).not.toHaveBeenCalled();
+    expect(app.scope.closed).toBe(true);
+  });
+
+  it('notifies native bounds on collapse and retains keyboard expansion', () => {
+    const notify = vi.spyOn(app.toolbar, 'notifyBounds');
+    document.getElementById('btn-collapse')!.focus();
+    app.toolbar.collapse();
+    expect(notify).toHaveBeenCalled();
+    const button = document.getElementById('collapsed-pill-body')!;
+    expect(button.tagName).toBe('BUTTON');
+    expect(document.activeElement).toBe(button);
+    button.click();
+    expect(document.getElementById('btn-help')).not.toBeNull();
   });
 
 });

@@ -1,6 +1,15 @@
+import { Lifecycle } from '../lifecycle';
 import { Stroke, Point, LaserPoint, LaserStroke, BackdropType } from '../types';
 
 export class CanvasEngine {
+  private scope = new Lifecycle();
+  private frameId = 0;
+
+  dispose() {
+    this.scope.dispose();
+    this.isLoopRunning = false;
+    cancelAnimationFrame(this.frameId);
+  }
   private mainCanvas: HTMLCanvasElement;
   private mainCtx: CanvasRenderingContext2D;
   private fxCanvas: HTMLCanvasElement;
@@ -34,9 +43,9 @@ export class CanvasEngine {
     this.boundFrame = this.renderFxFrame.bind(this);
 
     this.handleResize();
-    window.addEventListener('resize', () => this.handleResize());
-    this.mainCanvas.addEventListener('contextrestored', () => this.handleResize());
-    this.fxCanvas.addEventListener('contextrestored', () => this.handleResize());
+    this.scope.listen(window, 'resize', () => this.handleResize());
+    this.scope.listen(this.mainCanvas, 'contextrestored', () => this.handleResize());
+    this.scope.listen(this.fxCanvas, 'contextrestored', () => this.handleResize());
   }
 
   handleResize() {
@@ -180,6 +189,15 @@ export class CanvasEngine {
       this.activeLaserStroke = null;
       this.wakeAnimationLoop();
     }
+  }
+
+  cancelActiveLaserStroke() {
+    if (!this.activeLaserStroke) return;
+    const active = this.activeLaserStroke;
+    this.laserStrokes = this.laserStrokes.filter(stroke => stroke !== active);
+    this.laserPoints = this.laserPoints.filter(point => point.createdAt < active.createdAt);
+    this.activeLaserStroke = null;
+    this.wakeAnimationLoop();
   }
 
   clearLaserStrokes() {
@@ -702,9 +720,9 @@ export class CanvasEngine {
   }
 
   wakeAnimationLoop() {
-    if (!this.isLoopRunning) {
+    if (!this.scope.closed && !this.isLoopRunning) {
       this.isLoopRunning = true;
-      requestAnimationFrame(this.boundFrame);
+      this.frameId = requestAnimationFrame(this.boundFrame);
     }
   }
 
@@ -780,7 +798,7 @@ export class CanvasEngine {
     }
 
     if (this.isLoopRunning) {
-      requestAnimationFrame(this.boundFrame);
+      this.frameId = requestAnimationFrame(this.boundFrame);
     }
   }
 

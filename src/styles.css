@@ -1975,3 +1975,11 @@ canvas {
 
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+
+/* Preserve native keyboard semantics without introducing browser button chrome. */
+button.app-logo { background: transparent; border: 0; padding: 0; font: inherit; color: inherit; }
+button.toolbar-collapsed-pill { border: 0; font: inherit; color: inherit; }
+#help-modal p, #help-modal .diag-msg, #help-modal .license-info-val { user-select: text; }
+.toast button { margin-left: 8px; padding: 4px 8px; cursor: pointer; }
+
+.diagnostics-preview pre { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

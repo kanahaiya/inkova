@@ -1,3 +1,5 @@
+import { GLOBAL_SHORTCUTS, validShortcuts } from './safety';
+import { Lifecycle } from '../lifecycle';
 import { ToolType, DEFAULT_SHORTCUTS } from '../types';
 
 export function eventToShortcutKey(e: KeyboardEvent): string {
@@ -25,6 +27,9 @@ export function eventToShortcutKey(e: KeyboardEvent): string {
 export type ActionType = 'undo' | 'redo' | 'clear' | 'toggle-glass' | 'spotlight' | 'zoom' | 'snapshot' | 'escape' | 'help' | 'toggle-tray' | 'hide-tray' | 'toggle-orientation' | 'switch-display' | 'quit';
 
 export class HotkeyManager {
+  private scope = new Lifecycle();
+
+  dispose() { this.scope.dispose(); }
   private onToolSelect: (tool: ToolType) => void;
   private onAction: (action: ActionType) => void;
   private onTemporaryGlass: (active: boolean, shouldFocus?: boolean) => void;
@@ -60,7 +65,7 @@ export class HotkeyManager {
   }
 
   public updateShortcuts(shortcuts: Record<string, string>) {
-    this.shortcuts = { ...DEFAULT_SHORTCUTS, ...shortcuts };
+    this.shortcuts = validShortcuts(shortcuts);
     this.shortcutLookup.clear();
     for (const [action, key] of Object.entries(this.shortcuts)) {
       if (key) {
@@ -76,8 +81,9 @@ export class HotkeyManager {
   private async registerGlobalShortcuts() {
     try {
       if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
-        const { register, unregisterAll } = await import('@tauri-apps/plugin-global-shortcut');
+        const { register, unregister, unregisterAll } = await import('@tauri-apps/plugin-global-shortcut');
 
+        if (this.scope.closed) return;
         // Unregister existing shortcuts first to avoid collision errors across reloads
         try {
           await unregisterAll();
@@ -92,10 +98,12 @@ export class HotkeyManager {
           ['CommandOrControl+Shift+Q', 'quit'],
         ];
         for (const [shortcut, action] of bindings) {
+          if (this.scope.closed) return;
           try {
             await register(shortcut, (event) => {
-              if (event.state === 'Pressed') this.onAction(action);
+              if (!this.scope.closed && event.state === 'Pressed') this.onAction(action);
             });
+            this.scope.add(() => { void unregister(shortcut).catch(() => {}); });
           } catch (error) {
             console.warn(`Could not register ${shortcut}:`, error);
           }
@@ -107,7 +115,8 @@ export class HotkeyManager {
   }
 
   private attach() {
-    window.addEventListener('keydown', (e) => {
+    this.scope.listen(window, 'keydown', (e) => {
+      if (e.defaultPrevented || e.isComposing) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
       const modal = document.querySelector('#help-modal:not(.hidden)');
       if (modal) {
@@ -125,7 +134,8 @@ export class HotkeyManager {
         }
         return;
       }
-      if (target?.closest('input, textarea, select, [contenteditable="true"]') || e.isComposing) return;
+      const editable = target?.closest('[contenteditable]');
+      if (target?.closest('input, textarea, select') || (editable && editable.getAttribute('contenteditable') !== 'false')) return;
 
       if (target?.closest('button') && [' ', 'Enter', 'Tab'].includes(e.key)) return;
 
@@ -150,6 +160,8 @@ export class HotkeyManager {
         e.preventDefault();
         return;
       }
+
+      if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined' && GLOBAL_SHORTCUTS[eventToShortcutKey(e)]) return;
 
       // Match dynamic user-defined shortcuts
       const pressedShortcut = eventToShortcutKey(e);
@@ -192,17 +204,17 @@ export class HotkeyManager {
       }
 
       // Quick Stroke Width Adjustments ([ / ])
-      if (e.key === '[') {
+      if (e.key === '[' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         this.onSizeDelta(-2);
         return;
       }
-      if (e.key === ']') {
+      if (e.key === ']' && !e.ctrlKey && !e.altKey && !e.metaKey) {
         this.onSizeDelta(2);
         return;
       }
     });
 
-    window.addEventListener('keyup', (e) => {
+    this.scope.listen(window, 'keyup', (e) => {
       if (e.code === 'Space' && this.isSpaceHeld) {
         this.isSpaceHeld = false;
         this.onTemporaryGlass(false);
@@ -216,7 +228,7 @@ export class HotkeyManager {
       }
     });
 
-    window.addEventListener('blur', () => {
+    this.scope.listen(window, 'blur', () => {
       if (this.isSpaceHeld) {
         this.isSpaceHeld = false;
         this.onTemporaryGlass(false, false);

@@ -1,3 +1,4 @@
+import { sanitizeDiagnostics } from './sanitize';
 export type LogLevel = 'info' | 'warn' | 'error';
 export type LogCategory = 'system' | 'canvas' | 'ui' | 'update' | 'crash' | 'perf';
 
@@ -67,7 +68,14 @@ export class DiagnosticsManager {
         if (savedLogs) {
           const parsed = JSON.parse(savedLogs);
           if (Array.isArray(parsed)) {
-            this.logs = parsed.slice(-MAX_LOG_ENTRIES);
+            this.logs = parsed.filter((entry: unknown): entry is TelemetryLogEntry => {
+              if (!entry || typeof entry !== 'object') return false;
+              const log = entry as TelemetryLogEntry;
+              return ['info', 'warn', 'error'].includes(log.level)
+                && ['system', 'canvas', 'ui', 'update', 'crash', 'perf'].includes(log.category)
+                && typeof log.message === 'string' && typeof log.timestamp === 'string'
+                && Number.isFinite(Date.parse(log.timestamp));
+            }).slice(-MAX_LOG_ENTRIES).map(entry => sanitizeDiagnostics(entry) as TelemetryLogEntry);
           }
         }
       }
@@ -109,8 +117,8 @@ export class DiagnosticsManager {
     const entry: TelemetryLogEntry = {
       level,
       category,
-      message,
-      details,
+      message: sanitizeDiagnostics(message) as string,
+      details: details ? sanitizeDiagnostics(details) as Record<string, unknown> : undefined,
       timestamp: new Date().toISOString()
     };
 
@@ -122,9 +130,9 @@ export class DiagnosticsManager {
 
     // Mirror to dev console for local debugging
     if (level === 'error') {
-      console.error(`[Inkova:${category}]`, message, details || '');
+      console.error(`[Inkova:${category}]`, entry.message, entry.details || '');
     } else if (level === 'warn') {
-      console.warn(`[Inkova:${category}]`, message, details || '');
+      console.warn(`[Inkova:${category}]`, entry.message, entry.details || '');
     }
   }
 
@@ -191,7 +199,7 @@ export class DiagnosticsManager {
       system: sys,
       recentLogs: this.logs
     };
-    return JSON.stringify(payload, null, 2);
+    return JSON.stringify(sanitizeDiagnostics(payload), null, 2);
   }
 
   public async copyDiagnosticsToClipboard(): Promise<boolean> {

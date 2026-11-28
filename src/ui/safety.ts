@@ -6,12 +6,36 @@ export function escapeHtml(value: unknown): string {
   })[c]!);
 }
 
+export const GLOBAL_SHORTCUTS: Record<string, string> = {
+  'ctrl+shift+g': 'toggle-glass', 'ctrl+shift+h': 'toggle-tray',
+  'ctrl+shift+c': 'clear', 'ctrl+shift+a': 'escape',
+  'ctrl+shift+d': 'switch-display', 'ctrl+shift+q': 'quit'
+};
+
+export function normalizeShortcut(value: unknown, action: string): string | null {
+  if (typeof value !== 'string') return null;
+  const key = value.trim().toLowerCase();
+  if (!key) return '';
+  if (key.length > 64 || !/^(?:(?:ctrl|alt|shift)\+)*(?:[^\s+]|f(?:[1-9]|1[0-2])|enter|backspace|delete|home|end|pageup|pagedown|arrowup|arrowdown|arrowleft|arrowright|escape|tab|space)$/.test(key)) return null;
+  const parts = key.split('+');
+  const base = parts.pop()!;
+  if (new Set(parts).size !== parts.length) return null;
+  const canonical = [...['ctrl', 'alt', 'shift'].filter(modifier => parts.includes(modifier)), base].join('+');
+  if (['space', 'tab', 'escape', 'ctrl+q', 'alt+f4'].includes(canonical)) return null;
+  if (GLOBAL_SHORTCUTS[canonical] && GLOBAL_SHORTCUTS[canonical] !== action) return null;
+  return canonical;
+}
+
 export function validShortcuts(value: unknown): Record<string, string> {
   const result = { ...DEFAULT_SHORTCUTS };
   if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
-  for (const [action, key] of Object.entries(value)) {
-    if (Object.prototype.hasOwnProperty.call(DEFAULT_SHORTCUTS, action) && typeof key === 'string'
-      && key.length <= 64 && !/[<>"'&]/.test(key)) result[action] = key.toLowerCase().trim();
+  for (const [action, valueKey] of Object.entries(value)) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SHORTCUTS, action)) continue;
+    const key = normalizeShortcut(valueKey, action);
+    if (key === null) continue;
+    const conflict = key ? Object.keys(result).find(other => other !== action && result[other] === key) : undefined;
+    if (conflict) result[conflict] = result[action];
+    result[action] = key;
   }
   return result;
 }

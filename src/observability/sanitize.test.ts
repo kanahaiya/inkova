@@ -1,0 +1,36 @@
+import { describe, expect, it, vi } from 'vitest';
+import { sanitizeDiagnostics } from './sanitize';
+
+describe('diagnostic data recovery', () => {
+  it('redacts common secrets and identifiable text recursively', () => {
+    const result = JSON.stringify(sanitizeDiagnostics({
+      token: 'private-token', nested: { message: 'Bearer abc password=xyz user@example.com C:\\Users\\Alice\\file' }
+    }));
+    for (const secret of ['private-token', 'abc', 'xyz', 'user@example.com', 'Alice']) expect(result).not.toContain(secret);
+    expect(result).toContain('redacted');
+  });
+
+  it('bounds recursive and large data and remains JSON serializable', () => {
+    const cycle: Record<string, unknown> = { number: BigInt(42), text: 'a'.repeat(5000), list: Array(100).fill(1) };
+    cycle.self = cycle;
+    const result = sanitizeDiagnostics(cycle) as typeof cycle;
+    expect(() => JSON.stringify(result)).not.toThrow();
+    expect(result.self).toBe('[omitted]');
+    expect((result.text as string).length).toBe(4096);
+    expect((result.list as unknown[]).length).toBe(60);
+  });
+
+  it('discards malformed stored logs while retaining valid sanitized entries', async () => {
+    vi.resetModules();
+    localStorage.setItem('inkova_diagnostics_logs', JSON.stringify([
+      null, 1, {}, { level: 'info', category: 'ui', message: 12, timestamp: 'bad' },
+      { level: 'info', category: 'ui', message: 'token=private', timestamp: '2026-11-28T00:00:00Z' }
+    ]));
+    const { DiagnosticsManager } = await import('./telemetry');
+    const manager = DiagnosticsManager.getInstance();
+    expect(manager.getLogs()).toHaveLength(1);
+    expect(manager.getLogs()[0].message).toBe('token=[redacted]');
+    expect(() => JSON.parse(manager.exportDiagnostics())).not.toThrow();
+    localStorage.clear();
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySavedSettings, escapeHtml, validShortcuts } from './safety';
+import { applySavedSettings, escapeHtml, validShortcuts, normalizeShortcut } from './safety';
 import { AppState, DEFAULT_SHORTCUTS } from '../types';
 
 describe('saved settings boundaries', () => {
@@ -27,4 +27,19 @@ describe('saved settings boundaries', () => {
   it('escapes text and quoted attribute boundaries', () => {
     expect(escapeHtml('<img title="x">&\'')).toBe('&lt;img title=&quot;x&quot;&gt;&amp;&#39;');
   });
+  it('rejects reserved gestures and global recovery keys in saved bindings', () => {
+    const shortcuts = validShortcuts({ pen: 'space', highlighter: 'ctrl+shift+g', laser: 'not a shortcut' });
+    expect(shortcuts).toEqual(DEFAULT_SHORTCUTS);
+    expect(normalizeShortcut('SHIFT+CTRL+J', 'pen')).toBe('ctrl+shift+j');
+    expect(normalizeShortcut('ctrl+ctrl+j', 'pen')).toBeNull();
+  });
+
+  it('resolves duplicate bindings without losing a tool binding', () => {
+    const shortcuts = validShortcuts({ pen: 'j', highlighter: 'j' });
+    const keys = Object.values(shortcuts).filter(Boolean);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(shortcuts.highlighter).toBe('j');
+    expect(shortcuts.pen).toBe('h');
+  });
+
 });

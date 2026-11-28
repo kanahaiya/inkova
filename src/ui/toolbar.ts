@@ -1,3 +1,4 @@
+import { Lifecycle } from '../lifecycle';
 import { escapeHtml } from './safety';
 import { ToolType, AppState, BackdropType } from '../types';
 import { LicenseManager } from '../licensing/licenseManager';
@@ -55,6 +56,10 @@ const TOOLS: ToolDef[] = [
 export type ToolbarAction = 'undo' | 'redo' | 'clear' | 'toggle-glass' | 'snapshot' | 'help' | 'quit' | 'hide-tray' | 'toggle-orientation' | 'open-pro' | 'switch-display';
 
 export class Toolbar {
+  private scope = new Lifecycle();
+  private suppressClick = false;
+
+  dispose() { this.scope.dispose(); }
   private container: HTMLElement;
   private state: AppState;
   private onStateChange: (state: AppState) => void;
@@ -93,11 +98,10 @@ export class Toolbar {
     this.onBoundsChange = onBoundsChange;
     this.onDragStateChange = onDragStateChange;
 
-    this.applyPosition();
     this.render();
     this.initDrag();
     this.initGlobalClick();
-    window.addEventListener('resize', () => { this.applyPosition(); this.notifyBounds(); });
+    this.scope.listen(window, 'resize', () => { this.applyPosition(); this.notifyBounds(); });
   }
 
   private applyPosition() {
@@ -112,7 +116,7 @@ export class Toolbar {
         this.container.style.transform = 'none';
       } else {
         this.container.style.left = '50%';
-        this.container.style.top = '16px';
+        this.container.style.top = this.container.style.top || '16px';
         this.container.style.transform = 'translateX(-50%)';
       }
     }
@@ -120,12 +124,17 @@ export class Toolbar {
 
   public getBounds() {
     const rect = this.container.getBoundingClientRect();
+    const popup = this.container.querySelector('.glass-popover.open')?.getBoundingClientRect();
+    const left = popup ? Math.min(rect.left, popup.left) : rect.left;
+    const top = popup ? Math.min(rect.top, popup.top) : rect.top;
+    const right = popup ? Math.max(rect.right, popup.right) : rect.right;
+    const bottom = popup ? Math.max(rect.bottom, popup.bottom) : rect.bottom;
     const dpr = window.devicePixelRatio || 1;
     return {
-      x: rect.left * dpr,
-      y: rect.top * dpr,
-      width: rect.width * dpr,
-      height: rect.height * dpr,
+      x: left * dpr,
+      y: top * dpr,
+      width: (right - left) * dpr,
+      height: (bottom - top) * dpr,
     };
   }
 
@@ -192,13 +201,13 @@ export class Toolbar {
 
     this.render();
 
-    setTimeout(() => {
+    this.scope.timeout(() => {
       this.container.style.transition = '';
     }, 260);
   }
 
   private initGlobalClick() {
-    window.addEventListener('mousedown', (e) => {
+    this.scope.listen(window, 'mousedown', (e) => {
       if (!this.activePopover) return;
       const target = e.target as HTMLElement;
       if (!target.closest('#toolbar-container')) {
@@ -207,7 +216,7 @@ export class Toolbar {
       }
     });
 
-    window.addEventListener('keydown', (e) => {
+    this.scope.listen(window, 'keydown', (e) => {
       if (e.key === 'Escape' && this.activePopover) {
         this.activePopover = null;
         this.render();
@@ -220,11 +229,31 @@ export class Toolbar {
   }
 
   private getShortcutDisplay(action: string, fallback: string): string {
-    const sc = this.state.shortcuts?.[action] || fallback;
-    return escapeHtml(sc.toUpperCase());
+    const sc = this.state.shortcuts?.[action] ?? fallback;
+    return escapeHtml(sc ? sc.toUpperCase() : '—');
+  }
+
+  private finishRender(focusedId: string, focusedTool: string | undefined) {
+    this.applyPosition();
+    for (const button of this.container.querySelectorAll<HTMLButtonElement>('button[title]')) {
+      button.setAttribute('aria-label', button.title);
+      if (button.classList.contains('tool-capsule-btn') || button.id === 'btn-glass') {
+        button.setAttribute('aria-pressed', String(button.classList.contains('active')));
+      }
+    }
+    if (focusedId || focusedTool) {
+      const controls = Array.from(this.container.querySelectorAll<HTMLElement>('button'));
+      const target = controls.find(button => focusedId ? button.id === focusedId : button.dataset.tool === focusedTool)
+        || controls.find(button => button.id === 'collapsed-pill-body' || button.id === 'btn-diamond-toggle');
+      target?.focus();
+    }
+    this.notifyBounds();
   }
 
   render() {
+    const focused = this.container.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    const focusedId = focused?.id || '';
+    const focusedTool = focused?.dataset.tool;
     const screenW = window.innerWidth;
     const rect = this.container.getBoundingClientRect();
     const isDockedRight = this.orientation === 'vertical' && rect.left > screenW / 2;
@@ -233,14 +262,16 @@ export class Toolbar {
 
     if (this.isCollapsed) {
       this.container.innerHTML = `
-        <div class="toolbar-collapsed-pill ${this.orientation === 'vertical' ? 'vertical' : ''}" id="collapsed-pill-body" title="Inkova (Click to Expand • Drag to Move)">
+        <button type="button" class="toolbar-collapsed-pill ${this.orientation === 'vertical' ? 'vertical' : ''}" id="collapsed-pill-body" title="Inkova (Click to Expand • Drag to Move)">
           <span class="pill-logo" id="btn-diamond-expand" title="Click to Expand Inkova Toolbar">💎</span>
-        </div>
+        </button>
       `;
       this.container.querySelector('#collapsed-pill-body')?.addEventListener('click', () => {
+        if (this.suppressClick) { this.suppressClick = false; return; }
         this.isCollapsed = false;
         this.render();
       });
+      this.finishRender(focusedId, focusedTool);
       return;
     }
 
@@ -256,7 +287,7 @@ export class Toolbar {
       <div class="capsule-bar">
         <!-- Section 1: Logo & Drag Handle -->
         <div class="capsule-group drag-handle" title="Drag to reposition • Click 💎 to Collapse">
-          <span class="app-logo" id="btn-diamond-toggle" title="Click to Collapse Toolbar">💎</span>
+          <button type="button" class="app-logo" id="btn-diamond-toggle" title="Click to Collapse Toolbar">💎</button>
           <span class="grip-dots">⋮⋮</span>
         </div>
 
@@ -381,7 +412,7 @@ export class Toolbar {
     `;
 
     this.attachEvents();
-    this.notifyBounds();
+    this.finishRender(focusedId, focusedTool);
   }
 
   private attachEvents() {
@@ -652,6 +683,8 @@ export class Toolbar {
       }
 
       isDragging = false;
+      this.suppressClick = true;
+      this.scope.timeout(() => { this.suppressClick = false; }, 0);
       this.onDragStateChange?.(false);
 
       // Keep position exactly where the user placed it, safely clamped within viewport without changing orientation
@@ -674,6 +707,14 @@ export class Toolbar {
       this.notifyBounds();
     };
 
-    this.container.addEventListener('pointerdown', onPointerDown);
+    this.scope.listen(this.container, 'pointerdown', onPointerDown);
+    this.scope.add(() => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      if (capturedHandle && capturedPointerId !== null) {
+        try { capturedHandle.releasePointerCapture(capturedPointerId); } catch {}
+      }
+    });
   }
 }

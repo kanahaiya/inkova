@@ -1,4 +1,5 @@
-import { escapeHtml, applySavedSettings, validShortcuts } from './ui/safety';
+import { Lifecycle } from './lifecycle';
+import { escapeHtml, applySavedSettings, validShortcuts, normalizeShortcut } from './ui/safety';
 import './styles.css';
 import { AppState, Point, Stroke, DEFAULT_SHORTCUTS } from './types';
 import { CanvasEngine } from './engine/canvas';
@@ -47,6 +48,7 @@ const SHORTCUT_DEFS: ShortcutItemDef[] = [
 ];
 
 export class InkovaApp {
+  private scope = new Lifecycle();
   private mainCanvas!: HTMLCanvasElement;
   private fxCanvas!: HTMLCanvasElement;
   private engine!: CanvasEngine;
@@ -86,7 +88,12 @@ export class InkovaApp {
 
   private snapshotInProgress = false;
   private modalPreviousGlass: boolean | null = null;
-  private modalPreviousFocus: HTMLElement | null = null;
+  private modalPreviousFocus: string | null = null;
+  private modalDraft = '';
+  private activePointerId: number | null = null;
+  private captureTarget: Element | null = null;
+  private toastGeneration = 0;
+  private nativeTransition: Promise<void> = Promise.resolve();
   private isDrawing = false;
   private activePoints: Point[] = [];
   private snapTimer: number | null = null;
@@ -103,6 +110,39 @@ export class InkovaApp {
     this.initEngine();
     this.initUI();
     this.initEvents();
+  }
+
+  dispose() {
+    this.cancelGesture();
+    this.cancelShortcutListening();
+    this.scope.dispose();
+    this.hotkeyManager.dispose();
+    this.toolbar.dispose();
+    this.engine.dispose();
+  }
+
+  private releaseGestureCapture() {
+    const pointerId = this.activePointerId;
+    this.activePointerId = null;
+    if (this.captureTarget && pointerId !== null) {
+      try { this.captureTarget.releasePointerCapture(pointerId); } catch {}
+    }
+    this.captureTarget = null;
+  }
+
+  private cancelGesture() {
+    this.isDrawing = false;
+    this.clearSnapHoldTimer();
+    this.engine.activePreviewStroke = null;
+    this.engine.cancelActiveLaserStroke();
+    if (this.hasErasedInGesture && this.eraserStartStrokes) {
+      this.engine.setStrokes(this.eraserStartStrokes);
+      this.syncStepCounter();
+    }
+    this.eraserStartStrokes = null;
+    this.hasErasedInGesture = false;
+    this.activePoints = [];
+    this.releaseGestureCapture();
   }
 
   private initDOM() {
@@ -140,6 +180,7 @@ export class InkovaApp {
       toolbarContainer,
       this.state,
       (newState) => {
+        if (this.isDrawing) this.cancelGesture();
         this.state = newState;
         this.engine.activeSpotlight = this.state.spotlightEnabled;
         this.engine.activeZoom = this.state.zoomEnabled;
@@ -194,6 +235,7 @@ export class InkovaApp {
         this.openProModal(tool);
         return;
       }
+      this.cancelGesture();
       this.state.currentTool = tool;
       this.toolbar.updateState({ currentTool: tool });
       this.updateCursorStyle();
@@ -208,7 +250,8 @@ export class InkovaApp {
           this.openProModal(tool);
           return;
         }
-        this.state.currentTool = tool;
+        this.cancelGesture();
+      this.state.currentTool = tool;
         this.toolbar.updateState({ currentTool: tool });
         this.updateCursorStyle();
         this.saveSettings();
@@ -235,6 +278,7 @@ export class InkovaApp {
         if (act === 'switch-display') this.handleSwitchNextDisplay();
         if (act === 'quit') this.handleQuit();
         if (act === 'escape') {
+          this.cancelGesture();
           if (document.querySelector('#help-modal:not(.hidden)')) {
             this.closeHelpModal();
             return;
@@ -298,15 +342,21 @@ export class InkovaApp {
   }
 
   private initEvents() {
-    window.addEventListener('pointerdown', (e) => this.onPointerDown(e));
-    window.addEventListener('pointermove', (e) => this.onPointerMove(e));
-    window.addEventListener('pointerup', (e) => this.onPointerUp(e));
-    window.addEventListener('pointercancel', (e) => this.onPointerUp(e));
-    window.addEventListener('resize', () => this.syncToolbarBounds());
+    this.scope.listen(window, 'pointerdown', (e) => this.onPointerDown(e));
+    this.scope.listen(window, 'pointermove', (e) => this.onPointerMove(e));
+    this.scope.listen(window, 'pointerup', (e) => this.onPointerUp(e));
+    this.scope.listen(window, 'pointercancel', (e) => {
+      if (this.activePointerId === e.pointerId) this.cancelGesture();
+    });
+    this.scope.listen(window, 'lostpointercapture', (e) => {
+      if (this.activePointerId === e.pointerId) this.cancelGesture();
+    });
+    this.scope.listen(window, 'blur', () => this.cancelGesture());
+    this.scope.listen(window, 'resize', () => this.syncToolbarBounds());
 
     // Right-click: if step badge, decrement; else cancel radial or erase
-    window.addEventListener('contextmenu', (e) => {
-      if (document.querySelector('#help-modal:not(.hidden)')) return;
+    this.scope.listen(window, 'contextmenu', (e) => {
+      if (document.querySelector('#help-modal:not(.hidden)') || (e.target instanceof Element && e.target.closest('#toolbar-container, #radial-container, .toast, .canvas-text-input'))) return;
       if (this.state.currentTool === 'step') {
         e.preventDefault();
         this.state.stepCounter = Math.max(1, this.state.stepCounter - 1);
@@ -319,26 +369,27 @@ export class InkovaApp {
     // Listen for tray show/focus event and display change events
     if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
       import('@tauri-apps/api/webviewWindow').then(({ getCurrentWebviewWindow }) => {
+        if (this.scope.closed) return;
         const win = getCurrentWebviewWindow();
         win.listen('glass-mode-disable', () => {
           this.setGlassState(false);
-        });
+        }).then(unlisten => this.scope.add(unlisten)).catch(() => {});
         win.listen('display-changed', () => {
           this.engine.handleResize();
           this.syncToolbarBounds();
           this.loadDisplays();
-        });
+        }).then(unlisten => this.scope.add(unlisten)).catch(() => {});
         win.listen('check-update-requested', () => {
           const modal = document.getElementById('help-modal');
           if (modal?.classList.contains('hidden')) {
             this.toggleHelpModal();
           }
           this.checkForAppUpdates(true);
-        });
+        }).then(unlisten => this.scope.add(unlisten)).catch(() => {});
       }).catch(() => {});
     }
     this.loadDisplays();
-    setTimeout(() => this.checkForAppUpdates(false), 4000);
+    this.scope.timeout(() => this.checkForAppUpdates(false), 4000);
 
     // Apply initial Glass Mode pass-through on launch
     if (this.state.isGlassMode) {
@@ -349,7 +400,7 @@ export class InkovaApp {
   }
 
   private onPointerDown(e: PointerEvent) {
-    if (e.button !== 0 || document.querySelector('#help-modal:not(.hidden)')) return;
+    if (this.isDrawing || e.button !== 0 || document.querySelector('#help-modal:not(.hidden)')) return;
     // Ignore clicks inside toolbar, radial menu, toast, or text input
     if ((e.target as HTMLElement).closest('#toolbar-container, #radial-container, .toast, .canvas-text-input')) {
       return;
@@ -361,7 +412,11 @@ export class InkovaApp {
       return;
     }
 
+    this.dismissToast();
     this.isDrawing = true;
+    this.activePointerId = e.pointerId ?? 1;
+    this.captureTarget = document.getElementById('app');
+    try { this.captureTarget?.setPointerCapture(this.activePointerId); } catch {}
     const pt: Point = { x: e.clientX, y: e.clientY, pressure: e.pressure };
     this.activePoints = [pt];
     this.lastPoint = pt;
@@ -388,12 +443,14 @@ export class InkovaApp {
       this.history.push(this.engine.getStrokes());
       this.engine.addStroke(stepStroke);
       this.isDrawing = false;
+      this.releaseGestureCapture();
       return;
     }
 
     if (this.state.currentTool === 'text') {
       this.promptTextInput(pt);
       this.isDrawing = false;
+      this.releaseGestureCapture();
       return;
     }
 
@@ -416,6 +473,7 @@ export class InkovaApp {
   }
 
   private onPointerMove(e: PointerEvent) {
+    if (document.querySelector('#help-modal:not(.hidden)') || (this.isDrawing && (e.pointerId ?? 1) !== this.activePointerId)) return;
     const pt: Point = { x: e.clientX, y: e.clientY, pressure: e.pressure };
     this.lastPoint = pt;
     this.engine.updateCursor(pt.x, pt.y);
@@ -464,12 +522,15 @@ export class InkovaApp {
     }
   }
 
-  private onPointerUp(_e: PointerEvent) {
+  private onPointerUp(e: PointerEvent) {
+    if (!this.isDrawing || (e.pointerId ?? 1) !== this.activePointerId) return;
+    if (document.querySelector('#help-modal:not(.hidden)')) { this.cancelGesture(); return; }
     if (this.state.currentTool === 'laser') {
       this.engine.endLaserStroke();
     }
     if (!this.isDrawing) return;
     this.isDrawing = false;
+    this.releaseGestureCapture();
     this.clearSnapHoldTimer();
 
     // Commit single unified undo entry for the entire eraser stroke gesture
@@ -485,8 +546,8 @@ export class InkovaApp {
         id: crypto.randomUUID(),
         type: this.engine.activePreviewStroke.type,
         points: [...this.engine.activePreviewStroke.points],
-        color: this.state.activeColor,
-        width: this.state.activeWidth,
+        color: this.engine.activePreviewStroke.color,
+        width: this.engine.activePreviewStroke.width,
         alpha: this.engine.activePreviewStroke.alpha,
         snapped: this.engine.activePreviewStroke.snapped
       };
@@ -506,7 +567,7 @@ export class InkovaApp {
       return;
     }
 
-    this.snapTimer = window.setTimeout(() => {
+    this.snapTimer = this.scope.timeout(() => {
       if (this.isDrawing && this.activePoints.length >= 8) {
         // Verify cursor stillness: ensure user is actively holding still at stroke end
         const recentPts = this.activePoints.slice(-4);
@@ -534,7 +595,7 @@ export class InkovaApp {
 
   private clearSnapHoldTimer() {
     if (this.snapTimer) {
-      clearTimeout(this.snapTimer);
+      this.scope.clearTimeout(this.snapTimer);
       this.snapTimer = null;
     }
   }
@@ -640,6 +701,8 @@ export class InkovaApp {
   }
 
   private handleUndo() {
+    this.cancelGesture();
+    this.dismissToast();
     const prev = this.history.undo(this.engine.getStrokes());
     if (prev !== null) {
       this.engine.setStrokes(prev);
@@ -649,6 +712,8 @@ export class InkovaApp {
   }
 
   private handleRedo() {
+    this.cancelGesture();
+    this.dismissToast();
     const next = this.history.redo(this.engine.getStrokes());
     if (next !== null) {
       this.engine.setStrokes(next);
@@ -658,6 +723,8 @@ export class InkovaApp {
   }
 
   private handleClear() {
+    this.cancelGesture();
+    this.dismissToast();
     const current = this.engine.getStrokes();
     if (current.length === 0) return;
 
@@ -665,6 +732,9 @@ export class InkovaApp {
     this.engine.setStrokes([]);
     this.syncStepCounter();
     this.diagnostics.trackEvent('canvas_cleared');
+    this.showToast('Canvas cleared (Ctrl+Z to restore)', () => {
+      if (this.history.canUndoClear()) this.handleUndo();
+    }, 6000);
   }
 
   private toggleGlassMode() {
@@ -673,32 +743,31 @@ export class InkovaApp {
 
   private async setGlassState(active: boolean, shouldFocus = true) {
     if (document.querySelector('#help-modal:not(.hidden)')) active = false;
+    if (active) this.cancelGesture();
     this.state.isGlassMode = active;
     this.toolbar.updateState({ isGlassMode: active });
     this.updateGlassBanner();
     this.diagnostics.trackEvent('glass_mode_toggled', { active });
     await this.setTauriClickThrough(active);
-    if (!active && shouldFocus) {
+    if (!active && shouldFocus && !this.scope.closed && this.state.isGlassMode === active) {
       try {
         if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
           const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-          await getCurrentWebviewWindow().setFocus();
+          if (!this.scope.closed && this.state.isGlassMode === active) await getCurrentWebviewWindow().setFocus();
         }
       } catch {}
     }
   }
 
-  private async setTauriClickThrough(ignore: boolean) {
-    try {
-      if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
-        const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('set_glass_mode', { active: ignore });
-        const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-        await getCurrentWebviewWindow().setIgnoreCursorEvents(ignore);
-      }
-    } catch {
-      // In browser preview mode
-    }
+  private setTauriClickThrough(ignore: boolean): Promise<void> {
+    this.nativeTransition = this.nativeTransition.then(async () => {
+      if (this.scope.closed || typeof (window as any).__TAURI_INTERNALS__ === 'undefined') return;
+      const { invoke } = await import('@tauri-apps/api/core');
+      if (this.scope.closed) return;
+      // Rust owns the actual cursor-ignore flag, including toolbar hover hit testing.
+      await invoke('set_glass_mode', { active: ignore });
+    }).catch(error => this.diagnostics.trackError('ui', error));
+    return this.nativeTransition;
   }
 
   private async syncToolbarBounds() {
@@ -778,7 +847,7 @@ export class InkovaApp {
         document.body.appendChild(a);
         try { a.click(); } finally {
           a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          this.scope.timeout(() => URL.revokeObjectURL(url), 1000);
         }
         if (navigator.clipboard && 'ClipboardItem' in window) {
           try {
@@ -815,8 +884,10 @@ export class InkovaApp {
     if (!modal) return;
     if (modal.classList.contains('hidden')) {
       this.modalPreviousGlass = this.state.isGlassMode;
-      this.modalPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      this.modalPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement.id || 'btn-help' : 'btn-help';
     }
+    this.cancelGesture();
+    this.radialMenu.cancel();
     modal.classList.remove('hidden');
     this.setGlassState(false);
     this.renderModalContent();
@@ -870,19 +941,25 @@ export class InkovaApp {
     const previous = this.modalPreviousGlass;
     this.modalPreviousGlass = null;
     if (previous !== null) this.setGlassState(previous, false);
-    this.modalPreviousFocus?.focus();
+    (document.getElementById(this.modalPreviousFocus || 'btn-help') || document.getElementById('collapsed-pill-body'))?.focus();
     this.modalPreviousFocus = null;
+    this.modalDraft = '';
+    const input = modal?.querySelector<HTMLInputElement>('#input-license-key');
+    if (input) input.value = '';
   }
 
   private renderModalContent() {
     const container = document.getElementById('modal-container');
-    if (!container) return;
+    if (!container || this.scope.closed) return;
 
     const isCustomize = this.activeModalTab === 'customize';
     const isCheatsheet = this.activeModalTab === 'cheatsheet';
     const isDiagnostics = this.activeModalTab === 'diagnostics';
     const isLicense = this.activeModalTab === 'license';
 
+    const previousInput = container.querySelector<HTMLInputElement>('#input-license-key');
+    if (previousInput) this.modalDraft = previousInput.value;
+    const selection = previousInput && document.activeElement === previousInput ? [previousInput.selectionStart, previousInput.selectionEnd] : null;
     const focusedId = container.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : '';
     container.innerHTML = `
       <div class="help-header">
@@ -908,17 +985,17 @@ export class InkovaApp {
         </button>
       </div>
 
-      <div class="modal-tabs">
-        <button class="modal-tab-btn ${isCustomize ? 'active' : ''}" id="tab-customize">
+      <div class="modal-tabs" role="group" aria-label="Settings sections">
+        <button class="modal-tab-btn ${isCustomize ? 'active' : ''}" id="tab-customize" aria-pressed="${isCustomize}">
           ⚙️ Customize Shortcuts
         </button>
-        <button class="modal-tab-btn ${isCheatsheet ? 'active' : ''}" id="tab-cheatsheet">
+        <button class="modal-tab-btn ${isCheatsheet ? 'active' : ''}" id="tab-cheatsheet" aria-pressed="${isCheatsheet}">
           ⌨️ Quick Cheatsheet
         </button>
-        <button class="modal-tab-btn ${isDiagnostics ? 'active' : ''}" id="tab-diagnostics">
+        <button class="modal-tab-btn ${isDiagnostics ? 'active' : ''}" id="tab-diagnostics" aria-pressed="${isDiagnostics}">
           🛠️ System & Diagnostics
         </button>
-        <button class="modal-tab-btn ${isLicense ? 'active' : ''}" id="tab-license">
+        <button class="modal-tab-btn ${isLicense ? 'active' : ''}" id="tab-license" aria-pressed="${isLicense}">
           💎 License & Pro
         </button>
       </div>
@@ -929,7 +1006,10 @@ export class InkovaApp {
       </div>
     `;
 
+    const restoredInput = container.querySelector<HTMLInputElement>('#input-license-key');
+    if (restoredInput) restoredInput.value = this.modalDraft;
     if (focusedId) document.getElementById(focusedId)?.focus();
+    if (restoredInput && selection) restoredInput.setSelectionRange(selection[0], selection[1]);
 
     // Bind Close Button
     container.querySelector('#btn-close-help')?.addEventListener('click', () => {
@@ -1003,7 +1083,7 @@ export class InkovaApp {
         if (res.success) {
           feedback.className = 'license-feedback success';
           feedback.textContent = res.message;
-          setTimeout(() => {
+          this.scope.timeout(() => {
             this.toolbar?.render();
             this.renderModalContent();
           }, 1200);
@@ -1044,7 +1124,7 @@ export class InkovaApp {
           if (btn) {
             const originalText = btn.innerHTML;
             btn.innerHTML = '✓ Report Copied!';
-            setTimeout(() => {
+            this.scope.timeout(() => {
               if (btn) btn.innerHTML = originalText;
             }, 2000);
           }
@@ -1157,7 +1237,7 @@ export class InkovaApp {
       this.updateCheckStatus = { ...this.updateCheckStatus, checking: false, message: 'Update installed! Restarting...' };
       this.renderModalContent();
 
-      setTimeout(async () => {
+      this.scope.timeout(async () => {
         try {
           const { invoke } = await import('@tauri-apps/api/core');
           await invoke('restart_app');
@@ -1204,7 +1284,7 @@ export class InkovaApp {
         <div class="shortcut-banner">
           <div class="shortcut-banner-text">
             <span class="shortcut-tip-icon">💡</span>
-            <span>Click any key badge below to rebind. Press your desired single key or combo (e.g. <kbd>Shift+P</kbd>, <kbd>Ctrl+Z</kbd>, or letters). Press <kbd>Esc</kbd> to cancel.</span>
+            <span>Rebind in-app shortcuts below. System-wide recovery/display shortcuts remain fixed and work while other apps are focused. Press your desired single key or combo (e.g. <kbd>Shift+P</kbd>, <kbd>Ctrl+Z</kbd>, or letters). Press <kbd>Esc</kbd> to cancel.</span>
           </div>
           <button class="btn-reset-shortcuts" id="btn-reset-shortcuts" title="Reset all keybindings to defaults">
             ↺ Reset Defaults
@@ -1222,7 +1302,7 @@ export class InkovaApp {
 
       for (const item of items) {
         const isListening = this.activeListeningAction === item.id;
-        const currentKey = this.state.shortcuts[item.id] || DEFAULT_SHORTCUTS[item.id] || '-';
+        const currentKey = this.state.shortcuts[item.id] ?? DEFAULT_SHORTCUTS[item.id] ?? '-';
         const displayKey = isListening ? 'Press key...' : currentKey.toUpperCase();
 
         html += `
@@ -1493,6 +1573,10 @@ export class InkovaApp {
               </button>
             </div>
           </div>
+          <details class="diagnostics-preview">
+            <summary>Review diagnostic report before copying</summary>
+            <pre>${escapeHtml(this.diagnostics.exportDiagnostics())}</pre>
+          </details>
           <div class="diag-logs-container">
             ${logsHtml}
           </div>
@@ -1624,7 +1708,7 @@ export class InkovaApp {
       this.updateShortcut(actionId, shortcut);
     };
 
-    window.addEventListener('keydown', this.captureKeyHandler, { capture: true });
+    this.scope.listen(window, 'keydown', this.captureKeyHandler, { capture: true });
   }
 
   private cancelShortcutListening() {
@@ -1636,11 +1720,13 @@ export class InkovaApp {
   }
 
   private updateShortcut(actionId: string, newKey: string) {
-    if (['space', 'tab', 'escape', 'ctrl+q', 'alt+f4'].includes(newKey)) {
+    const normalized = normalizeShortcut(newKey, actionId);
+    if (normalized === null) {
       this.showToast('That shortcut is reserved for navigation or recovery.');
       this.renderModalContent();
       return;
     }
+    newKey = normalized;
     const conflictingAction = Object.keys(this.state.shortcuts).find(
       (k) => k !== actionId && this.state.shortcuts[k].toLowerCase() === newKey.toLowerCase()
     );
@@ -1680,28 +1766,36 @@ export class InkovaApp {
     }
   }
 
-  private showToast(msg: string) {
+  private dismissToast() {
+    this.toastGeneration++;
+    this.toastEl.classList.add('hidden');
+    this.toastEl.replaceChildren();
+  }
+
+  private showToast(msg: string, action?: () => void, duration = 3000) {
+    const generation = ++this.toastGeneration;
     this.toastEl.textContent = msg;
+    if (action) {
+      const button = document.createElement('button');
+      button.textContent = 'Undo Clear';
+      button.addEventListener('click', action, { once: true });
+      this.toastEl.append(' ', button);
+    }
     this.toastEl.classList.remove('hidden');
-    setTimeout(() => {
-      this.toastEl.classList.add('hidden');
-    }, 1800);
+    this.scope.timeout(() => { if (generation === this.toastGeneration) this.dismissToast(); }, duration);
   }
 
   private loadSavedSettings() {
-    try {
-      const saved = localStorage.getItem('inkova_settings');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        applySavedSettings(this.state, parsed);
+    for (const key of ['inkova_settings', 'inkova_shortcuts']) {
+      try {
+        const saved = localStorage.getItem(key);
+        if (!saved) continue;
+        const parsed: unknown = JSON.parse(saved);
+        if (key === 'inkova_settings') applySavedSettings(this.state, parsed);
+        else this.state.shortcuts = validShortcuts(parsed);
+      } catch (error) {
+        console.warn(`Could not restore ${key}:`, error);
       }
-
-      const savedShortcuts = localStorage.getItem('inkova_shortcuts');
-      if (savedShortcuts) {
-        this.state.shortcuts = validShortcuts(JSON.parse(savedShortcuts));
-      }
-    } catch (e) {
-      console.warn('Failed to load settings from localStorage:', e);
     }
   }
 
@@ -1789,7 +1883,7 @@ if (typeof window !== 'undefined' && !(window as any).__INKOVA_INITIALIZED__) {
     }
   };
   if (document.readyState === 'loading') {
-    window.addEventListener('DOMContentLoaded', start);
+    window.addEventListener('DOMContentLoaded', start, { once: true });
   } else {
     start();
   }
