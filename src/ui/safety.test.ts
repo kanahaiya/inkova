@@ -15,7 +15,7 @@ describe('saved settings boundaries', () => {
     expect(state.toolbarPosition).toBeUndefined();
     expect(state.snapEnabled).toBe(false);
     applySavedSettings(state, { activeWidth: 100, activeColor: '#123abc' });
-    expect(state.activeWidth).toBe(48);
+    expect(state.activeWidth).toBe(36);
     expect(state.activeColor).toBe('#123abc');
   });
 

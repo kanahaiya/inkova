@@ -1,5 +1,7 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{
     image::Image,
@@ -107,16 +109,43 @@ async fn save_snapshot_native(
         }
     }
 
-    let temp_name = format!(
-        ".{}.tmp-{}",
-        file_path.file_name().and_then(|n| n.to_str()).unwrap_or("snapshot"),
-        std::process::id()
-    );
-    let temp_path = file_path.with_file_name(temp_name);
-    if let Err(e) = std::fs::write(&temp_path, &data) {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let parent_dir = file_path
+        .parent()
+        .ok_or_else(|| "Invalid save destination: missing parent directory".to_string())?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let mut owned_temp: Option<(std::path::PathBuf, std::fs::File)> = None;
+    for _ in 0..8 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let temp_path = parent_dir.join(format!(".inkova-{}-{}-{}.tmp", std::process::id(), stamp, seq));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+        {
+            Ok(file) => {
+                owned_temp = Some((temp_path, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed to create temporary snapshot file: {}", e)),
+        }
+    }
+
+    let (temp_path, mut temp_file) = owned_temp
+        .ok_or_else(|| "Failed to allocate unique temporary snapshot file".to_string())?;
+
+    if let Err(e) = temp_file.write_all(&data).and_then(|_| temp_file.sync_all()) {
+        drop(temp_file);
         let _ = std::fs::remove_file(&temp_path);
         return Err(format!("Failed to write snapshot file: {}", e));
     }
+    drop(temp_file);
+
     if let Err(e) = std::fs::rename(&temp_path, &file_path) {
         let _ = std::fs::remove_file(&temp_path);
         return Err(format!("Failed to finalize snapshot file: {}", e));
@@ -162,57 +191,69 @@ fn get_available_displays(app: tauri::AppHandle) -> Vec<DisplayInfo> {
 }
 
 #[tauri::command]
-fn switch_display(
+async fn switch_display(
     state: tauri::State<'_, SharedOverlayState>,
     app: tauri::AppHandle,
     display_id: usize,
 ) -> Result<(), String> {
+    static DISPLAY_OP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
     let monitors = app.available_monitors().map_err(|e| e.to_string())?;
-    if let Some(target_monitor) = monitors.get(display_id) {
-        if let Some(window) = app.get_webview_window("main") {
-            let pos = *target_monitor.position();
-            let size = *target_monitor.size();
+    let target_monitor = monitors
+        .get(display_id)
+        .ok_or_else(|| "Display not found".to_string())?;
+    let pos = *target_monitor.position();
+    let size = *target_monitor.size();
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Window not found".to_string())?;
 
-            let switch_gen = {
-                let mut s = state.lock().map_err(|e| e.to_string())?;
-                s.display_switch_gen = s.display_switch_gen.wrapping_add(1);
-                s.display_switch_gen
-            };
+    let switch_gen = {
+        let mut s = state.lock().map_err(|e| e.to_string())?;
+        s.display_switch_gen = s.display_switch_gen.wrapping_add(1);
+        s.display_switch_gen
+    };
 
-            // On Windows, moving a fullscreen window across monitors requires disabling fullscreen,
-            // positioning precisely, updating the size, and restoring fullscreen.
-            window.set_fullscreen(false).map_err(|e| e.to_string())?;
-            window.set_position(pos).map_err(|e| e.to_string())?;
-            window.set_size(size).map_err(|e| e.to_string())?;
+    let state_clone = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let _op_guard = DISPLAY_OP_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .map_err(|e| e.to_string())?;
 
-            // Small pause ensures Windows DWM registers the monitor change before re-engaging fullscreen
-            let win_clone = window.clone();
-            let state_clone = state.inner().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(50));
-                if let Ok(s) = state_clone.lock() {
-                    if s.display_switch_gen != switch_gen {
-                        return;
-                    }
-                }
-                if win_clone.set_position(pos).is_err()
-                    || win_clone.set_size(size).is_err()
-                    || win_clone.set_fullscreen(true).is_err()
-                {
-                    return;
-                }
-                let _ = win_clone.set_focus();
-                let _ = win_clone.emit("display-changed", ());
-            });
-
-            return Ok(());
+        if let Ok(s) = state_clone.lock() {
+            if s.display_switch_gen != switch_gen {
+                return Ok(());
+            }
         }
-    }
-    Err("Display not found".to_string())
+
+        // On Windows, moving a fullscreen window across monitors requires disabling fullscreen,
+        // positioning precisely, updating the size, and restoring fullscreen.
+        window.set_fullscreen(false).map_err(|e| e.to_string())?;
+        window.set_position(pos).map_err(|e| e.to_string())?;
+        window.set_size(size).map_err(|e| e.to_string())?;
+
+        std::thread::sleep(Duration::from_millis(50));
+
+        if let Ok(s) = state_clone.lock() {
+            if s.display_switch_gen != switch_gen {
+                return Ok(());
+            }
+        }
+
+        window.set_position(pos).map_err(|e| e.to_string())?;
+        window.set_size(size).map_err(|e| e.to_string())?;
+        window.set_fullscreen(true).map_err(|e| e.to_string())?;
+        let _ = window.set_focus();
+        let _ = window.emit("display-changed", ());
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Display switch task failed: {}", e))?
 }
 
 #[tauri::command]
-fn switch_to_next_display(
+async fn switch_to_next_display(
     state: tauri::State<'_, SharedOverlayState>,
     app: tauri::AppHandle,
 ) -> Result<usize, String> {
@@ -234,7 +275,7 @@ fn switch_to_next_display(
     }).unwrap_or(0);
 
     let next_idx = (current_idx + 1) % monitors.len();
-    switch_display(state, app, next_idx)?;
+    switch_display(state, app, next_idx).await?;
     Ok(next_idx)
 }
 
@@ -270,6 +311,7 @@ fn set_toolbar_drag_state(
 ) {
     if let Ok(mut s) = state.lock() {
         s.is_dragging = is_dragging;
+        s.mode_generation = s.mode_generation.wrapping_add(1);
         if is_dragging {
             s.is_cursor_in_toolbar = true;
             if let Some(window) = app.get_webview_window("main") {
@@ -390,8 +432,11 @@ pub fn run() {
                     }
                     id if id.starts_with("disp_") => {
                         if let Ok(idx) = id.trim_start_matches("disp_").parse::<usize>() {
-                            let state: tauri::State<SharedOverlayState> = app.state();
-                            let _ = switch_display(state, app.clone(), idx);
+                            let app_clone = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state: tauri::State<SharedOverlayState> = app_clone.state();
+                                let _ = switch_display(state, app_clone.clone(), idx).await;
+                            });
                         }
                     }
                     _ => {}
@@ -498,7 +543,7 @@ pub fn run() {
 
                         if in_toolbar != was_in_toolbar {
                             if let Ok(mut s) = state_clone.lock() {
-                                if !s.is_glass_mode || s.mode_generation != mode_gen {
+                                if !s.is_glass_mode || s.is_dragging || s.mode_generation != mode_gen {
                                     continue;
                                 }
                                 s.is_cursor_in_toolbar = in_toolbar;

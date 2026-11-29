@@ -1,4 +1,4 @@
-import { AppState, DEFAULT_SHORTCUTS, ToolType, BackdropType } from '../types';
+import { AppState, DEFAULT_SHORTCUTS, ToolType, BackdropType, STROKE_WIDTH_MIN, STROKE_WIDTH_MAX } from '../types';
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, c => ({
@@ -51,7 +51,7 @@ export function applySavedSettings(state: AppState, value: unknown): void {
   if (tools.includes(p.currentTool as ToolType)) state.currentTool = p.currentTool as ToolType;
   if (backdrops.includes(p.backdrop as BackdropType)) state.backdrop = p.backdrop as BackdropType;
   if (typeof p.activeColor === 'string' && /^#[0-9a-f]{6}$/i.test(p.activeColor)) state.activeColor = p.activeColor;
-  if (typeof p.activeWidth === 'number' && Number.isFinite(p.activeWidth)) state.activeWidth = Math.max(2, Math.min(48, p.activeWidth));
+  if (typeof p.activeWidth === 'number' && Number.isFinite(p.activeWidth)) state.activeWidth = Math.max(STROKE_WIDTH_MIN, Math.min(STROKE_WIDTH_MAX, p.activeWidth));
   if (typeof p.snapEnabled === 'boolean') state.snapEnabled = p.snapEnabled;
   if (p.toolbarOrientation === 'vertical' || p.toolbarOrientation === 'horizontal') state.toolbarOrientation = p.toolbarOrientation;
   const pos = p.toolbarPosition as { left?: unknown; top?: unknown } | null;

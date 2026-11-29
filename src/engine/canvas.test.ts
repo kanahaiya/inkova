@@ -12,6 +12,7 @@ describe('CanvasEngine', () => {
     clearRect: () => {},
     fillRect: () => {},
     beginPath: () => {},
+    closePath: () => {},
     arc: () => {},
     ellipse: () => {},
     fill: () => {},
@@ -309,6 +310,46 @@ describe('CanvasEngine', () => {
     engine.addLaserPoint(40, 40, '#ef4444', 4);
     expect((engine as any).laserPoints).toHaveLength(0);
     expect(engine.hasLaserStrokes()).toBe(true);
+  });
+
+  it('hits thin ellipse outline from its center when within eraser radius (I8-01)', () => {
+    engine.addStroke({
+      id: 'thin-ellipse-center',
+      type: 'circle',
+      points: [{ x: 0, y: 0 }, { x: 400, y: 40 }],
+      color: '#ffffff',
+      width: 2
+    });
+    // Center (200, 20) is only 20px from top/bottom outline; radius 24 must hit
+    expect(engine.eraseAt({ x: 200, y: 20 }, 24)).toBe(true);
+  });
+
+  it('hit-tests smoothed quadratic pen curves rather than unpainted control points (I8-02)', () => {
+    engine.addStroke({
+      id: 'curved-pen',
+      type: 'pen',
+      points: [{ x: 0, y: 0 }, { x: 1000, y: 1000 }, { x: 2000, y: 0 }],
+      color: '#ffffff',
+      width: 2
+    });
+    // Unpainted quadratic control point (1000, 1000) must miss
+    expect(engine.eraseAt({ x: 1000, y: 1000 }, 24)).toBe(false);
+    // Point on rendered quadratic curve (875, 625) must hit
+    expect(engine.eraseAt({ x: 875, y: 625 }, 24)).toBe(true);
+  });
+
+  it('uses unified arrow head geometry (width*2.6) for rendering and erasing (I8-03)', () => {
+    engine.addStroke({
+      id: 'wide-arrow',
+      type: 'arrow',
+      points: [{ x: -100, y: 0 }, { x: 0, y: 0 }],
+      color: '#ffffff',
+      width: 20
+    });
+    // Point outside width*2.6 (52px) triangle + half-width tolerance must miss with radius 0
+    expect(engine.eraseAt({ x: -59, y: 34 }, 0)).toBe(false);
+    // Point inside rendered arrowhead triangle must hit
+    expect(engine.eraseAt({ x: -25, y: 8 }, 0)).toBe(true);
   });
 
 });

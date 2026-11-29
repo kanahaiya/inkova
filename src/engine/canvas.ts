@@ -451,10 +451,27 @@ export class CanvasEngine {
     ctx.stroke();
   }
 
+  private getArrowGeometry(start: Point, end: Point, width: number) {
+    const angle = Math.atan2(end.y - start.y, end.x - start.x);
+    const headLen = Math.max(14, width * 2.6);
+    const wing1 = {
+      x: end.x - headLen * Math.cos(angle - Math.PI / 6),
+      y: end.y - headLen * Math.sin(angle - Math.PI / 6)
+    };
+    const wing2 = {
+      x: end.x - headLen * Math.cos(angle + Math.PI / 6),
+      y: end.y - headLen * Math.sin(angle + Math.PI / 6)
+    };
+    return { start, end, wing1, wing2 };
+  }
+
   private renderArrow(ctx: CanvasRenderingContext2D, stroke: Stroke) {
     if (stroke.points.length < 2) return;
-    const start = stroke.points[0];
-    const end = stroke.points[stroke.points.length - 1];
+    const { start, end, wing1, wing2 } = this.getArrowGeometry(
+      stroke.points[0],
+      stroke.points[stroke.points.length - 1],
+      stroke.width
+    );
 
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
@@ -467,18 +484,10 @@ export class CanvasEngine {
     ctx.stroke();
 
     // Arrowhead
-    const angle = Math.atan2(end.y - start.y, end.x - start.x);
-    const headLen = Math.max(14, stroke.width * 2.6);
     ctx.beginPath();
     ctx.moveTo(end.x, end.y);
-    ctx.lineTo(
-      end.x - headLen * Math.cos(angle - Math.PI / 6),
-      end.y - headLen * Math.sin(angle - Math.PI / 6)
-    );
-    ctx.lineTo(
-      end.x - headLen * Math.cos(angle + Math.PI / 6),
-      end.y - headLen * Math.sin(angle + Math.PI / 6)
-    );
+    ctx.lineTo(wing1.x, wing1.y);
+    ctx.lineTo(wing2.x, wing2.y);
     ctx.closePath();
     ctx.fill();
   }
@@ -641,8 +650,46 @@ export class CanvasEngine {
     return Math.hypot(p.x - projX, p.y - projY);
   }
 
+  private pointInTriangle(p: Point, a: Point, b: Point, c: Point): boolean {
+    const sign = (p1: Point, p2: Point, p3: Point) =>
+      (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+    const d1 = sign(p, a, b);
+    const d2 = sign(p, b, c);
+    const d3 = sign(p, c, a);
+    const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+    const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(hasNeg && hasPos);
+  }
+
+  private getQuadraticCurveSegments(pts: Point[]): Point[] {
+    if (pts.length <= 2) return pts;
+    const sampled: Point[] = [pts[0]];
+    let prevX = pts[0].x;
+    let prevY = pts[0].y;
+    const steps = 8;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const midX = (pts[i].x + pts[i + 1].x) / 2;
+      const midY = (pts[i].y + pts[i + 1].y) / 2;
+      const cpX = pts[i].x;
+      const cpY = pts[i].y;
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        const inv = 1 - t;
+        sampled.push({
+          x: inv * inv * prevX + 2 * inv * t * cpX + t * t * midX,
+          y: inv * inv * prevY + 2 * inv * t * cpY + t * t * midY
+        });
+      }
+      prevX = midX;
+      prevY = midY;
+    }
+    sampled.push(pts[pts.length - 1]);
+    return sampled;
+  }
+
   private hitTestStroke(stroke: Stroke, p: Point, radius: number): boolean {
-    const hitThreshold = radius + (stroke.width || 4) / 2;
+    const renderedWidth = stroke.type === 'highlighter' ? (stroke.width || 4) * 2.2 : (stroke.width || 4);
+    const hitThreshold = radius + renderedWidth / 2;
     const pts = stroke.points;
     if (pts.length === 0) return false;
 
@@ -680,7 +727,7 @@ export class CanvasEngine {
       return false;
     }
 
-    // Circle / Ellipse: closest-point projection onto ellipse outline
+    // Circle / Ellipse: quadrant-clamped bisection for exact closest point on ellipse outline (I8-01)
     if (stroke.type === 'circle') {
       const p1 = pts[0];
       const p2 = pts[pts.length - 1];
@@ -692,41 +739,48 @@ export class CanvasEngine {
       if (rx < 1) return this.pointToSegmentDist(p, { x: cx, y: cy - ry }, { x: cx, y: cy + ry }) <= hitThreshold;
       if (ry < 1) return this.pointToSegmentDist(p, { x: cx - rx, y: cy }, { x: cx + rx, y: cy }) <= hitThreshold;
 
-      let t = Math.atan2((p.y - cy) / ry, (p.x - cx) / rx);
-      for (let i = 0; i < 3; i++) {
-        const cosT = Math.cos(t), sinT = Math.sin(t);
-        const ex = rx * cosT, ey = ry * sinT;
-        const dx = -rx * sinT, dy = ry * cosT;
-        const errX = ex - (p.x - cx), errY = ey - (p.y - cy);
-        const denom = dx * dx + dy * dy + errX * (-rx * cosT) + errY * (-ry * sinT);
-        const grad = errX * dx + errY * dy;
-        if (Math.abs(denom) > 1e-6) t -= grad / denom;
+      const qx = Math.abs(p.x - cx);
+      const qy = Math.abs(p.y - cy);
+      let lo = 0;
+      let hi = Math.PI / 2;
+      for (let i = 0; i < 22; i++) {
+        const mid = (lo + hi) * 0.5;
+        const cosT = Math.cos(mid);
+        const sinT = Math.sin(mid);
+        const grad = (rx * cosT - qx) * (-rx * sinT) + (ry * sinT - qy) * (ry * cosT);
+        if (grad < 0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
       }
-      const nearX = cx + rx * Math.cos(t);
-      const nearY = cy + ry * Math.sin(t);
-      return Math.hypot(p.x - nearX, p.y - nearY) <= hitThreshold;
+      const best = (lo + hi) * 0.5;
+      const nearX = rx * Math.cos(best);
+      const nearY = ry * Math.sin(best);
+      return Math.hypot(qx - nearX, qy - nearY) <= hitThreshold;
     }
 
-    // Line and Arrow: hit-test rendered endpoint segment (and arrowhead wings)
+    // Line and Arrow: shared geometry for shaft + filled arrowhead triangle (I8-03)
     if (stroke.type === 'line' || stroke.type === 'arrow') {
-      const start = pts[0];
-      const end = pts[pts.length - 1];
+      const { start, end, wing1, wing2 } = this.getArrowGeometry(pts[0], pts[pts.length - 1], stroke.width);
       if (this.pointToSegmentDist(p, start, end) <= hitThreshold) return true;
       if (stroke.type === 'arrow') {
-        const angle = Math.atan2(end.y - start.y, end.x - start.x);
-        const headLen = Math.max(14, stroke.width * 3);
-        const wing1 = { x: end.x - headLen * Math.cos(angle - Math.PI / 6), y: end.y - headLen * Math.sin(angle - Math.PI / 6) };
-        const wing2 = { x: end.x - headLen * Math.cos(angle + Math.PI / 6), y: end.y - headLen * Math.sin(angle + Math.PI / 6) };
-        if (this.pointToSegmentDist(p, end, wing1) <= hitThreshold || this.pointToSegmentDist(p, end, wing2) <= hitThreshold) {
+        if (this.pointInTriangle(p, end, wing1, wing2)) return true;
+        if (
+          this.pointToSegmentDist(p, end, wing1) <= hitThreshold ||
+          this.pointToSegmentDist(p, end, wing2) <= hitThreshold ||
+          this.pointToSegmentDist(p, wing1, wing2) <= hitThreshold
+        ) {
           return true;
         }
       }
       return false;
     }
 
-    // Continuous curves: test point-to-segment distance between consecutive points
-    for (let i = 0; i < pts.length - 1; i++) {
-      if (this.pointToSegmentDist(p, pts[i], pts[i + 1]) <= hitThreshold) {
+    // Pen / Highlighter: test flattened midpoint quadratic curve matching renderPen/renderHighlighter (I8-02)
+    const curvePts = this.getQuadraticCurveSegments(pts);
+    for (let i = 0; i < curvePts.length - 1; i++) {
+      if (this.pointToSegmentDist(p, curvePts[i], curvePts[i + 1]) <= hitThreshold) {
         return true;
       }
     }

@@ -176,5 +176,16 @@ describe('End-to-End Shortcuts and Toolbar Integration', () => {
     // Pointer 1 ends drag cleanly
     window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 50, clientY: 50 }));
     expect(onDragStateChange).toHaveBeenCalledWith(false);
+
+    // I8-07: lostpointercapture releases drag ownership so pointer 2 can drag next
+    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 20, clientY: 20, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 40, clientY: 40 }));
+    container.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1, bubbles: true }));
+
+    onDragStateChange.mockClear();
+    handle.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 2, clientX: 20, clientY: 20, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, clientX: 60, clientY: 60 }));
+    expect(onDragStateChange).toHaveBeenCalledWith(true);
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, clientX: 60, clientY: 60 }));
   });
 });

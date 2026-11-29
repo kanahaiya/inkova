@@ -1,6 +1,6 @@
 import { Lifecycle } from '../lifecycle';
 import { escapeHtml } from './safety';
-import { ToolType, AppState, BackdropType } from '../types';
+import { ToolType, AppState, BackdropType, STROKE_WIDTH_MIN, STROKE_WIDTH_MAX } from '../types';
 import { LicenseManager } from '../licensing/licenseManager';
 
 export const ICONS = {
@@ -358,7 +358,7 @@ export class Toolbar {
             </div>
             <div class="stroke-slider-row">
               <span class="stroke-preview-circle" style="width: ${Math.max(6, Math.min(24, this.state.activeWidth))}px; height: ${Math.max(6, Math.min(24, this.state.activeWidth))}px; background: ${this.state.activeColor};"></span>
-              <input type="range" id="size-slider" min="2" max="36" value="${this.state.activeWidth}" />
+              <input type="range" id="size-slider" min="${STROKE_WIDTH_MIN}" max="${STROKE_WIDTH_MAX}" value="${this.state.activeWidth}" />
               <span class="stroke-label">${this.state.activeWidth}px</span>
             </div>
           </div>
@@ -660,8 +660,8 @@ export class Toolbar {
       this.container.style.transform = 'none';
     };
 
-    const onPointerUp = (e: PointerEvent) => {
-      if (e.pointerId !== capturedPointerId) return;
+    const finalizeDrag = (e?: PointerEvent) => {
+      if (capturedPointerId === null && !isDragging) return;
       if (capturedHandle && capturedPointerId !== null) {
         try {
           capturedHandle.releasePointerCapture(capturedPointerId);
@@ -674,11 +674,11 @@ export class Toolbar {
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
 
-      const movedDist = Math.hypot(e.clientX - startX, e.clientY - startY);
+      const movedDist = e ? Math.hypot(e.clientX - startX, e.clientY - startY) : 0;
 
       if (!isDragging) {
         // Was a simple tap/click without dragging
-        if (this.isCollapsed && movedDist < 5) {
+        if (e && e.type === 'pointerup' && this.isCollapsed && movedDist < 5) {
           this.expand();
         }
         return;
@@ -709,14 +709,20 @@ export class Toolbar {
       this.notifyBounds();
     };
 
-    this.scope.listen(this.container, 'pointerdown', onPointerDown);
-    this.scope.add(() => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      if (capturedHandle && capturedPointerId !== null) {
-        try { capturedHandle.releasePointerCapture(capturedPointerId); } catch {}
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerId !== capturedPointerId) return;
+      finalizeDrag(e);
+    };
+
+    const onLostCapture = (e: PointerEvent) => {
+      if (e.pointerId === capturedPointerId) {
+        finalizeDrag();
       }
-    });
+    };
+
+    this.scope.listen(this.container, 'pointerdown', onPointerDown);
+    this.scope.listen(this.container, 'lostpointercapture', onLostCapture);
+    this.scope.listen(window, 'blur', () => finalizeDrag());
+    this.scope.add(() => finalizeDrag());
   }
 }

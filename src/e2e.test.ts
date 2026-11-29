@@ -512,7 +512,7 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     try {
       let resolveFirst!: (v: any) => void;
       let resolveSecond!: (v: any) => void;
-      const downloadAndInstall = vi.fn(() => new Promise<void>(() => {}));
+      const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
       mockUpdaterCheck
         .mockImplementationOnce(() => new Promise(r => { resolveFirst = r; }))
         .mockImplementationOnce(() => new Promise(r => { resolveSecond = r; }));
@@ -529,13 +529,73 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
       expect(app.updateCheckStatus.updateAvailable).toBe(true);
       expect(app.updateCheckStatus.message).toContain('9.0.0');
 
-      // Overlapping install calls invoke downloadAndInstall only once
-      app.installAppUpdate();
-      app.installAppUpdate();
+      // Overlapping install calls invoke downloadAndInstall only once and stay disabled after success (I8-04)
+      await app.installAppUpdate();
+      await app.installAppUpdate();
       expect(downloadAndInstall).toHaveBeenCalledTimes(1);
     } finally {
       delete (window as any).__TAURI_INTERNALS__;
     }
+  });
+
+  it('recovers from synchronous downloadAndInstall throw (I8-05), preserves Draw mode across Space+modal (I8-06), syncs laser cursor on Glass (I8-09), clamps width at 36 (I8-10), snaps fast strokes (I8-08), and avoids redundant slider redraws (P01)', () => {
+    // I8-05: Sync throw in downloadAndInstall allows subsequent retry
+    const syncThrow = vi.fn(() => { throw new Error('sync boom'); });
+    app.updateCheckStatus = { checking: false, message: 'Update available', updateAvailable: true, updateObj: { version: '9.0.0', downloadAndInstall: syncThrow } };
+    app.updateState = 'available';
+    app.installAppUpdate();
+    app.installAppUpdate();
+    expect(syncThrow).toHaveBeenCalledTimes(2);
+
+    // I8-06: Draw -> hold Space -> open settings -> release Space -> close settings restores Draw
+    app.setGlassState(false);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ' }));
+    expect(app.state.isGlassMode).toBe(true);
+    document.getElementById('btn-help')!.click();
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }));
+    app.closeHelpModal();
+    expect(app.state.isGlassMode).toBe(false);
+
+    // I8-09: Draw -> Glass with laser selected resets cursor & engine flag
+    app.state.currentTool = 'laser';
+    app.setGlassState(false);
+    expect(app.engine.isLaserToolActive).toBe(true);
+    expect(document.body.style.cursor).toBe('none');
+    app.setGlassState(true);
+    expect(app.engine.isLaserToolActive).toBe(false);
+    expect(document.body.style.cursor).toBe('default');
+
+    // I8-10: Width clamps at toolbar slider max 36
+    app.state.isGlassMode = false;
+    app.state.activeWidth = 36;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ']' }));
+    expect(app.state.activeWidth).toBe(36);
+
+    // I8-08: Fast straight stroke spaced 20px apart snaps after 550ms stillness
+    vi.useFakeTimers();
+    try {
+      app.state.currentTool = 'pen';
+      app.state.snapEnabled = true;
+      const canvas = document.getElementById('main-canvas')!;
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 0, clientY: 100, bubbles: true }));
+      for (let i = 1; i <= 12; i++) {
+        window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: i * 20, clientY: 100 }));
+      }
+      vi.advanceTimersByTime(600);
+      expect(app.engine.activePreviewStroke?.snapped).toBe(true);
+      app.cancelGesture();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // P01: Slider input changes do not trigger full-document redrawAll
+    const redrawSpy = vi.spyOn(app.engine, 'redrawAll');
+    const slider = document.getElementById('size-slider') as HTMLInputElement;
+    for (let w = 4; w <= 14; w += 2) {
+      slider.value = String(w);
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(redrawSpy).not.toHaveBeenCalled();
   });
 
 });

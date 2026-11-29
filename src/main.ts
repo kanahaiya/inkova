@@ -1,7 +1,7 @@
 import { Lifecycle } from './lifecycle';
 import { escapeHtml, applySavedSettings, validShortcuts, normalizeShortcut } from './ui/safety';
 import './styles.css';
-import { AppState, Point, Stroke, DEFAULT_SHORTCUTS } from './types';
+import { AppState, Point, Stroke, DEFAULT_SHORTCUTS, STROKE_WIDTH_MIN, STROKE_WIDTH_MAX } from './types';
 import { CanvasEngine } from './engine/canvas';
 import { HistoryManager } from './engine/history';
 import { recognizeShape } from './engine/recognizer';
@@ -73,9 +73,11 @@ export class InkovaApp {
     message: '',
     updateAvailable: false
   };
+  private updateState: 'idle' | 'checking' | 'available' | 'installing' | 'installed' | 'failed' = 'idle';
   private updateCheckSeq = 0;
-  private updateInstallPromise: Promise<void> | null = null;
   private preSpaceGlass: boolean | null = null;
+  private snapAnchorPoint: Point | null = null;
+  private saveSettingsTimer: number | null = null;
 
   private state: AppState = {
     currentTool: 'pen',
@@ -189,19 +191,22 @@ export class InkovaApp {
       this.state,
       (newState) => {
         if (this.isDrawing) this.cancelGesture();
+        const prevBackdrop = this.engine.getBackdrop();
         this.state = newState;
         this.engine.activeSpotlight = this.state.spotlightEnabled;
         this.engine.activeZoom = this.state.zoomEnabled;
-        this.engine.setBackdrop(this.state.backdrop);
+        if (this.state.backdrop !== prevBackdrop) {
+          this.engine.setBackdrop(this.state.backdrop);
+        }
         this.updateGlassBanner();
         this.updateCursorStyle();
-        this.saveSettings();
-        this.diagnostics.trackEvent('state_updated', {
-          tool: this.state.currentTool,
-          color: this.state.activeColor,
-          width: this.state.activeWidth,
-          glass: this.state.isGlassMode
-        });
+        if (this.saveSettingsTimer !== null) {
+          this.scope.clearTimeout(this.saveSettingsTimer);
+        }
+        this.saveSettingsTimer = this.scope.timeout(() => {
+          this.saveSettingsTimer = null;
+          this.saveSettings();
+        }, 120);
       },
       (action) => {
         if (action === 'undo') this.handleUndo();
@@ -352,7 +357,7 @@ export class InkovaApp {
         }
       },
       onSizeDelta: (delta) => {
-        this.state.activeWidth = Math.max(2, Math.min(48, this.state.activeWidth + delta));
+        this.state.activeWidth = Math.max(STROKE_WIDTH_MIN, Math.min(STROKE_WIDTH_MAX, this.state.activeWidth + delta));
         this.toolbar.updateState({ activeWidth: this.state.activeWidth });
         this.saveSettings();
       }
@@ -478,6 +483,7 @@ export class InkovaApp {
     }
 
     // Start preview stroke
+    this.snapAnchorPoint = pt;
     this.engine.activePreviewStroke = {
       id: 'preview',
       type: this.state.currentTool,
@@ -526,6 +532,7 @@ export class InkovaApp {
           this.engine.activePreviewStroke.type = this.state.currentTool;
           this.activePoints.push(pt);
           this.engine.activePreviewStroke.points = this.activePoints;
+          this.snapAnchorPoint = pt;
           this.startSnapHoldTimer();
         }
         // Otherwise, ignore micro-jitter to protect snapped geometry
@@ -536,7 +543,10 @@ export class InkovaApp {
       if (this.engine.activePreviewStroke) {
         this.engine.activePreviewStroke.points = this.activePoints;
       }
-      this.startSnapHoldTimer();
+      if (!this.snapAnchorPoint || Math.hypot(pt.x - this.snapAnchorPoint.x, pt.y - this.snapAnchorPoint.y) > 8) {
+        this.snapAnchorPoint = pt;
+        this.startSnapHoldTimer();
+      }
     }
   }
 
@@ -595,25 +605,14 @@ export class InkovaApp {
 
     this.snapTimer = this.scope.timeout(() => {
       if (this.isDrawing && this.activePoints.length >= 8) {
-        // Verify cursor stillness: ensure user is actively holding still at stroke end
-        const recentPts = this.activePoints.slice(-4);
-        let maxMovement = 0;
-        const lastPt = recentPts[recentPts.length - 1];
-        for (const p of recentPts) {
-          const d = Math.hypot(p.x - lastPt.x, p.y - lastPt.y);
-          if (d > maxMovement) maxMovement = d;
-        }
-
-        if (maxMovement <= 8) {
-          const recognized = recognizeShape(this.activePoints);
-          if (recognized && this.engine.activePreviewStroke) {
-            const finalType = (this.state.currentTool === 'arrow' && recognized.type === 'line')
-              ? 'arrow'
-              : recognized.type;
-            this.engine.activePreviewStroke.type = finalType;
-            this.engine.activePreviewStroke.points = recognized.points;
-            this.engine.activePreviewStroke.snapped = true;
-          }
+        const recognized = recognizeShape(this.activePoints);
+        if (recognized && this.engine.activePreviewStroke) {
+          const finalType = (this.state.currentTool === 'arrow' && recognized.type === 'line')
+            ? 'arrow'
+            : recognized.type;
+          this.engine.activePreviewStroke.type = finalType;
+          this.engine.activePreviewStroke.points = recognized.points;
+          this.engine.activePreviewStroke.snapped = true;
         }
       }
     }, 550);
@@ -782,6 +781,7 @@ export class InkovaApp {
     this.state.isGlassMode = active;
     this.toolbar.updateState({ isGlassMode: active });
     this.updateGlassBanner();
+    this.updateCursorStyle();
     this.diagnostics.trackEvent('glass_mode_toggled', { active });
     await this.setTauriClickThrough(active);
     if (!active && shouldFocus && !this.scope.closed && this.state.isGlassMode === active) {
@@ -916,7 +916,8 @@ export class InkovaApp {
     const modal = document.getElementById('help-modal');
     if (!modal) return;
     if (modal.classList.contains('hidden')) {
-      this.modalPreviousGlass = this.state.isGlassMode;
+      this.modalPreviousGlass = this.preSpaceGlass !== null ? this.preSpaceGlass : this.state.isGlassMode;
+      this.preSpaceGlass = null;
       this.modalPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement.id || 'btn-help' : 'btn-help';
     }
     this.cancelGesture();
@@ -1007,7 +1008,7 @@ export class InkovaApp {
         <div class="modal-updater-bar">
           <span class="updater-status-text">${escapeHtml(this.updateCheckStatus.message || `v${APP_VERSION}`)}</span>
           ${this.updateCheckStatus.updateAvailable
-            ? `<button class="btn-install-update" id="btn-install-update" ${this.updateCheckStatus.checking ? 'disabled' : ''}>${this.updateCheckStatus.checking ? 'Installing...' : '🚀 Install & Restart'}</button>`
+            ? `<button class="btn-install-update" id="btn-install-update" ${this.updateState === 'installing' || this.updateState === 'installed' ? 'disabled' : ''}>${this.updateState === 'installing' ? 'Installing...' : (this.updateState === 'installed' ? 'Restarting...' : '🚀 Install & Restart')}</button>`
             : `<button class="btn-check-update" id="btn-check-update" ${this.updateCheckStatus.checking ? 'disabled' : ''}>
                 ${this.updateCheckStatus.checking ? 'Checking...' : '🔄 Check for Updates'}
                </button>`
@@ -1243,8 +1244,12 @@ export class InkovaApp {
     });
   }
 
+  private isUpdateInstallActive(): boolean {
+    return this.updateState === 'installing' || this.updateState === 'installed';
+  }
+
   private async checkForAppUpdates(manual = false) {
-    if (this.updateInstallPromise) return;
+    if (this.isUpdateInstallActive()) return;
     if (typeof (window as any).__TAURI_INTERNALS__ === 'undefined') {
       if (manual) {
         this.updateCheckStatus = { checking: false, message: 'Running in browser preview', updateAvailable: false };
@@ -1254,15 +1259,17 @@ export class InkovaApp {
     }
 
     const seq = ++this.updateCheckSeq;
+    this.updateState = 'checking';
     try {
       this.updateCheckStatus = { checking: true, message: 'Checking for updates...', updateAvailable: false };
       this.renderModalContent();
 
       const { check } = await import('@tauri-apps/plugin-updater');
       const update = await check();
-      if (seq !== this.updateCheckSeq || this.updateInstallPromise) return;
+      if (seq !== this.updateCheckSeq || this.isUpdateInstallActive()) return;
 
       if (update) {
+        this.updateState = 'available';
         this.updateCheckStatus = {
           checking: false,
           message: `Update v${update.version} is available!`,
@@ -1270,6 +1277,7 @@ export class InkovaApp {
           updateObj: update
         };
       } else {
+        this.updateState = 'idle';
         this.updateCheckStatus = {
           checking: false,
           message: "✓ Inkova is up to date",
@@ -1277,7 +1285,8 @@ export class InkovaApp {
         };
       }
     } catch (err: any) {
-      if (seq !== this.updateCheckSeq || this.updateInstallPromise) return;
+      if (seq !== this.updateCheckSeq || this.isUpdateInstallActive()) return;
+      this.updateState = 'failed';
       console.warn('Update check failed:', err);
       this.updateCheckStatus = {
         checking: false,
@@ -1290,39 +1299,36 @@ export class InkovaApp {
 
   private async installAppUpdate() {
     if (!this.updateCheckStatus.updateObj) return;
-    if (this.updateInstallPromise) return this.updateInstallPromise;
+    if (this.updateState === 'installing' || this.updateState === 'installed') return;
 
-    this.updateInstallPromise = (async () => {
-      try {
-        this.updateCheckStatus = { ...this.updateCheckStatus, checking: true, message: 'Downloading & installing...' };
-        this.renderModalContent();
+    this.updateState = 'installing';
+    try {
+      this.updateCheckStatus = { ...this.updateCheckStatus, checking: true, message: 'Downloading & installing...' };
+      this.renderModalContent();
 
-        await this.updateCheckStatus.updateObj.downloadAndInstall();
-        this.updateCheckStatus = { ...this.updateCheckStatus, checking: false, message: 'Update installed! Restarting...' };
-        this.renderModalContent();
+      await this.updateCheckStatus.updateObj.downloadAndInstall();
+      this.updateState = 'installed';
+      this.updateCheckStatus = { ...this.updateCheckStatus, checking: false, message: 'Update installed! Restarting...' };
+      this.renderModalContent();
 
-        this.scope.timeout(async () => {
-          try {
-            const { invoke } = await import('@tauri-apps/api/core');
-            await invoke('restart_app');
-          } catch {
-            this.handleQuit();
-          }
-        }, 1000);
-      } catch (err: any) {
-        console.error('Update install failed:', err);
-        this.updateCheckStatus = {
-          ...this.updateCheckStatus,
-          checking: false,
-          message: `Install failed: ${err.message || 'Error'}`
-        };
-        this.renderModalContent();
-      } finally {
-        this.updateInstallPromise = null;
-      }
-    })();
-
-    return this.updateInstallPromise;
+      this.scope.timeout(async () => {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          await invoke('restart_app');
+        } catch {
+          this.handleQuit();
+        }
+      }, 1000);
+    } catch (err: any) {
+      this.updateState = 'failed';
+      console.error('Update install failed:', err);
+      this.updateCheckStatus = {
+        ...this.updateCheckStatus,
+        checking: false,
+        message: `Install failed: ${err.message || 'Error'}`
+      };
+      this.renderModalContent();
+    }
   }
 
   private renderDisplaySwitcher(): string {

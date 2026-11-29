@@ -79,6 +79,9 @@ export const DEFAULT_SHORTCUTS: Record<string, string> = {
   help: '?'
 };
 
+export const STROKE_WIDTH_MIN = 2;
+export const STROKE_WIDTH_MAX = 36;
+
 export interface AppState {
   currentTool: ToolType;
   activeColor: string;
