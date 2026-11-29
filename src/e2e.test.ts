@@ -598,4 +598,24 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     expect(redrawSpy).not.toHaveBeenCalled();
   });
 
+  it('preserves Glass mode when modal closes before Space release (V01) and flushes debounced settings on dispose/quit (V02)', () => {
+    // V01: Start in Glass -> hold Space -> open modal -> close modal while holding Space -> release Space
+    app.setGlassState(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ' }));
+    document.getElementById('btn-help')!.click();
+    expect(app.state.isGlassMode).toBe(false);
+    app.closeHelpModal();
+    expect(app.state.isGlassMode).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }));
+    expect(app.state.isGlassMode).toBe(true);
+
+    // V02: Change width via slider (debounced) then dispose within 120ms -> settings must be flushed
+    const slider = document.getElementById('size-slider') as HTMLInputElement;
+    slider.value = '22';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    app.dispose();
+    const saved = JSON.parse(localStorage.getItem('inkova_settings') || '{}');
+    expect(saved.activeWidth).toBe(22);
+  });
+
 });

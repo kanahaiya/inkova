@@ -122,6 +122,7 @@ export class InkovaApp {
   }
 
   dispose() {
+    this.flushPendingSettings();
     this.cancelGesture();
     this.cancelShortcutListening();
     this.scope.dispose();
@@ -129,6 +130,14 @@ export class InkovaApp {
     this.toolbar.dispose();
     this.engine.dispose();
     this.diagnostics.dispose();
+  }
+
+  private flushPendingSettings() {
+    if (this.saveSettingsTimer !== null) {
+      this.scope.clearTimeout(this.saveSettingsTimer);
+      this.saveSettingsTimer = null;
+      this.saveSettings();
+    }
   }
 
   private releaseGestureCapture() {
@@ -334,8 +343,9 @@ export class InkovaApp {
         } else {
           const restore = this.preSpaceGlass;
           this.preSpaceGlass = null;
+          if (restore === null) return;
           if (!document.querySelector('#help-modal:not(.hidden)')) {
-            this.setGlassState(restore ?? false, shouldFocus);
+            this.setGlassState(restore, shouldFocus);
           }
         }
       },
@@ -1946,6 +1956,7 @@ export class InkovaApp {
   }
 
   private async handleQuit() {
+    this.flushPendingSettings();
     try {
       if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
         const { invoke } = await import('@tauri-apps/api/core');

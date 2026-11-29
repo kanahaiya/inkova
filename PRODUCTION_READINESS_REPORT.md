@@ -2,8 +2,8 @@
 
 **Date:** 29 November 2026  
 **Branch:** `codex/bug-iteration-2`  
-**Frontend Build:** `npm run build` (`tsc && vite build`) — **0 errors, 0 warnings** (140ms; main JS 127.20 kB / 32.24 kB gzip + hidden `.map` sourcemaps)  
-**Automated Test Suite:** `npm test` — **110/110 tests passed across 12 files** (happy-dom + Canvas/Tauri mocks; does not certify native Windows execution)
+**Frontend Build:** `npm run build` (`tsc && vite build`) — **0 errors, 0 warnings** (419ms; main JS 127.42 kB / 32.28 kB gzip + hidden `.map` sourcemaps)  
+**Automated Test Suite:** `npm test` — **111/111 tests passed across 12 files** (happy-dom + Canvas/Tauri mocks; does not certify native Windows execution)
 
 ---
 
@@ -38,6 +38,8 @@ All **13 local engineering defects (`I8-01`–`I8-13`)** and **1 instrumented wo
 | **I8-12** | P1 | Predictable snapshot temp path & non-exclusive write | **Fixed in Rust (CI pending)** | Exclusive `create_new(true)` unique temp file + `sync_all()` + `rename` (`lib.rs`) |
 | **I8-13** | P1 | Cursor poller vs `set_toolbar_drag_state` race | **Fixed in Rust (CI pending)** | `set_toolbar_drag_state` increments `mode_generation`; poller rechecks `!is_dragging` & `mode_generation` under lock (`lib.rs`) |
 | **P01** | Perf | Slider input triggered `redrawAll` and immediate double-saves | **Fixed & tested** | Conditional `setBackdrop` only when backdrop changes + 120ms debounced `saveSettings` (`e2e.test.ts`) |
+| **V01** | P1 | Closing modal while holding Space switched Glass→Draw on release | **Fixed & tested** | `onTemporaryGlass(false)` returns early if `preSpaceGlass` was already consumed (`e2e.test.ts`) |
+| **V02** | P2 | `dispose()` / `handleQuit()` cancelled debounced `saveSettings` without flushing | **Fixed & tested** | `flushPendingSettings()` flushes synchronously on `dispose()` and `handleQuit()` (`e2e.test.ts`) |
 
 ---
 
