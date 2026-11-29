@@ -749,3 +749,43 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_state_defaults_are_safe() {
+        let s = OverlayState::default();
+        assert!(s.is_glass_mode);
+        assert!(!s.is_dragging);
+        assert!(!s.is_pro_licensed);
+        assert!(s.license_expires_at.is_none());
+    }
+
+    #[test]
+    fn license_tag_is_deterministic_and_tamper_sensitive() {
+        let t1 = compute_license_tag(true, Some(2_000_000_000), Some("inst-1"));
+        let t2 = compute_license_tag(true, Some(2_000_000_000), Some("inst-1"));
+        let t3 = compute_license_tag(true, Some(2_000_000_001), Some("inst-1"));
+        let t4 = compute_license_tag(false, Some(2_000_000_000), Some("inst-1"));
+        assert_eq!(t1, t2);
+        assert_ne!(t1, t3);
+        assert_ne!(t1, t4);
+    }
+
+    #[test]
+    fn entitlement_active_checks_flag_and_expiry() {
+        let mut s = OverlayState::default();
+        assert!(!is_entitlement_active(&s));
+
+        s.is_pro_licensed = true;
+        assert!(is_entitlement_active(&s));
+
+        s.license_expires_at = Some(1);
+        assert!(!is_entitlement_active(&s));
+
+        s.license_expires_at = Some(4_102_444_800);
+        assert!(is_entitlement_active(&s));
+    }
+}

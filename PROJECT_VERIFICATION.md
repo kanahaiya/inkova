@@ -6,7 +6,7 @@ Purpose: reconcile iterations 1–8 with the current implementation and test evi
 
 ## Conclusion
 
-**Current status:** V01, V02, V03, and all ECC specialist audit gaps (security/licensing `L01`–`L05`, reliability/performance, WCAG 2.2 AA accessibility, and `Toolbar`/`CanvasEngine` test coverage) are fixed and verified across **121 tests in 13 files** and the TypeScript/Vite production build. Capture scope (`G03`) is aligned to annotation-layer-only capture/loupe per owner decision. Native Windows CI compilation (`cargo check --locked` / Tauri build) and physical hardware acceptance (`G01`–`G02`, `G04`–`G06`) remain pending Windows CI/hardware.
+**Current status:** V01, V02, V03, and all ECC specialist audit gaps (security/licensing `L01`–`L05`, reliability/performance, WCAG 2.2 AA accessibility, and `Toolbar`/`CanvasEngine` test coverage) are fixed and verified across **122 frontend tests in 13 files**, TypeScript/Vite production build, and **`cargo check --locked` + `cargo test --locked` (`rustc 1.100.1`, 3 Rust unit tests passing)** locally on Windows. Capture scope (`G03`) is aligned to annotation-layer-only capture/loupe per owner decision. Signed release build (`TAURI_SIGNING_PRIVATE_KEY`) and physical multi-DPI/hardware acceptance (`G01`–`G02`, `G04`–`G06`) remain for release verification.
 
 The original V01/V02 reproductions below are historical evidence; their Resolution Status columns describe the fixes. V03 is a related remaining exit-path gap, not a second count of the same original disposal reproduction. Missing acceptance results and historical pending rows are not automatically additional bugs.
 

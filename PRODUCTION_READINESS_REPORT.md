@@ -3,7 +3,8 @@
 **Date:** 29 November 2026  
 **Branch:** `codex/bug-iteration-2`  
 **Frontend Build:** `npm run build` (`tsc && vite build`) — **0 errors, 0 warnings** (main JS + CSS + hidden `.map` sourcemaps)  
-**Automated Test Suite:** `npm test` — **121/121 tests passed across 13 files** (happy-dom + Canvas/Tauri mocks; does not certify native Windows execution)
+**Native Rust Check & Tests:** `cargo check --locked` & `cargo test --locked` (`rustc 1.100.1` on Windows) — **0 errors, 3/3 Rust unit tests passed**  
+**Automated Test Suite:** `npm test` — **122/122 tests passed across 13 files** (happy-dom + Canvas/Tauri mocks)
 
 ---
 
