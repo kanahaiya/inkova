@@ -2,7 +2,7 @@ name: CI Verification
 
 on:
   push:
-    branches: [ master, main ]
+    branches: [ master, main, 'codex/**' ]
   pull_request:
     branches: [ master, main ]
 

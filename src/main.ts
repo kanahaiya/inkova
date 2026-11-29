@@ -395,6 +395,11 @@ export class InkovaApp {
     this.scope.listen(window, 'resize', () => this.syncToolbarBounds());
     this.scope.listen(window, 'beforeunload', () => this.flushPendingSettings());
     this.scope.listen(window, 'pagehide', () => this.flushPendingSettings());
+    this.scope.listen(window, 'keydown', (e) => {
+      if (this.radialMenu.isMenuOpen()) {
+        this.radialMenu.handleKeyDown(e);
+      }
+    });
 
     // Right-click: if step badge, decrement; else cancel radial or erase
     this.scope.listen(window, 'contextmenu', (e) => {
@@ -461,6 +466,12 @@ export class InkovaApp {
       }).catch(() => {});
     }
     this.loadDisplays();
+    void this.license.syncWithNative().then((isPro) => {
+      if (!this.scope.closed && !isPro && this.license.isToolLocked(this.state.currentTool)) {
+        this.state.currentTool = 'pen';
+        this.toolbar.render();
+      }
+    });
     this.scope.timeout(() => this.checkForAppUpdates(false), 4000);
 
     // Apply initial Glass Mode pass-through on launch

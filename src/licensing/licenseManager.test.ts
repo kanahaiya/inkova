@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { LicenseManager } from './licenseManager';
 
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn().mockResolvedValue(false)
+}));
+
 describe('LicenseManager (Lemon Squeezy Integration)', () => {
   afterEach(() => vi.unstubAllGlobals());
   beforeEach(() => {
@@ -135,6 +139,21 @@ describe('LicenseManager (Lemon Squeezy Integration)', () => {
     const res = await mgr.deactivate();
     expect(res.success).toBe(true);
     expect(mgr.isPro()).toBe(false);
+  });
+
+  it('syncWithNative reconciles browser storage with Rust entitlement state', async () => {
+    const mgr = LicenseManager.getInstance();
+    (window as any).__TAURI_INTERNALS__ = {};
+    const { invoke } = await import('@tauri-apps/api/core');
+    const invokeMock = vi.mocked(invoke);
+    try {
+      invokeMock.mockResolvedValueOnce(true);
+      const result = await mgr.syncWithNative();
+      expect(result).toBe(false);
+      expect(invokeMock).toHaveBeenCalledWith('get_license_entitlement');
+    } finally {
+      delete (window as any).__TAURI_INTERNALS__;
+    }
   });
 
 });

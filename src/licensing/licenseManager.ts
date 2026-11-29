@@ -62,6 +62,24 @@ export class LicenseManager {
     } catch {}
   }
 
+  public async syncWithNative(): Promise<boolean> {
+    if (typeof window === 'undefined' || typeof (window as any).__TAURI_INTERNALS__ === 'undefined') {
+      return this.isPro();
+    }
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const nativePro = await invoke<boolean>('get_license_entitlement');
+      if (this.isPro() && !nativePro) {
+        this.syncNativeEntitlement();
+      } else if (!this.isPro() && nativePro) {
+        await invoke('set_license_entitlement', { active: false, expiresAtSecs: null, instanceId: null });
+      }
+      return this.isPro();
+    } catch {
+      return this.isPro();
+    }
+  }
+
   private loadFromStorage(): void {
     try {
       if (typeof localStorage !== 'undefined') {

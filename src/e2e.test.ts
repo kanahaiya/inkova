@@ -744,14 +744,14 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
   });
 
   it('clamps RadialMenu to viewport, supports keyboard menu selection, prevents 1-pt ghost strokes, traps modal Tab, and cleans up text input on dispose', () => {
-    // 1. RadialMenu viewport clamping & keyboard Arrow/Enter selection
+    // 1. RadialMenu viewport clamping & keyboard Arrow/Enter selection through window keydown
     app.radialMenu.open(0, 0);
     const radialEl = document.getElementById('radial-container')!;
     expect(parseInt(radialEl.style.left, 10)).toBeGreaterThanOrEqual(120);
     expect(parseInt(radialEl.style.top, 10)).toBeGreaterThanOrEqual(120);
     expect(radialEl.getAttribute('role')).toBe('menu');
-    expect(app.radialMenu.handleKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }))).toBe(true);
-    expect(app.radialMenu.handleKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
     expect(app.radialMenu.isMenuOpen()).toBe(false);
 
     // 2. Escape when modal is closed does not steal focus to #btn-help
