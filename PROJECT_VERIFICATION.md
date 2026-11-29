@@ -6,7 +6,7 @@ Purpose: reconcile iterations 1–8 with the current implementation and test evi
 
 ## Conclusion
 
-**Current status:** V01, V02, and V03 are fixed within their frontend/e2e regression-tested scope, with the Rust tray `"quit"` handshake implemented in `src-tauri/src/lib.rs` (Windows CI pending). Fresh verification passes **113 tests across 12 files** and the frontend production build. Native/device/release/performance acceptance and intentionally deferred commercial work remain open; this is not a guarantee of perfect operation.
+**Current status:** V01, V02, V03, and all ECC specialist audit gaps (security/licensing `L01`–`L05`, reliability/performance, WCAG 2.2 AA accessibility, and `Toolbar`/`CanvasEngine` test coverage) are fixed and verified across **121 tests in 13 files** and the TypeScript/Vite production build. Capture scope (`G03`) is aligned to annotation-layer-only capture/loupe per owner decision. Native Windows CI compilation (`cargo check --locked` / Tauri build) and physical hardware acceptance (`G01`–`G02`, `G04`–`G06`) remain pending Windows CI/hardware.
 
 The original V01/V02 reproductions below are historical evidence; their Resolution Status columns describe the fixes. V03 is a related remaining exit-path gap, not a second count of the same original disposal reproduction. Missing acceptance results and historical pending rows are not automatically additional bugs.
 

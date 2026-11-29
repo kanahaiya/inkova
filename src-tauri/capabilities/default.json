@@ -7,7 +7,6 @@
     "core:default",
     "core:window:default",
     "core:window:allow-close",
-    "core:window:allow-destroy",
     "core:window:allow-hide",
     "core:window:allow-show",
     "core:window:allow-minimize",
@@ -20,9 +19,8 @@
     "global-shortcut:default",
     "global-shortcut:allow-register",
     "global-shortcut:allow-unregister",
-    "dialog:default",
-    "dialog:allow-save",
-    "clipboard-manager:default",
+    "clipboard-manager:allow-write-image",
+    "clipboard-manager:allow-write-text",
     "updater:default"
   ]
 }

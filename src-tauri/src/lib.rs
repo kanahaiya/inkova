@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,8 @@ pub struct OverlayState {
     pub is_cursor_in_toolbar: bool,
     pub mode_generation: u64,
     pub display_switch_gen: u64,
+    pub is_pro_licensed: bool,
+    pub license_expires_at: Option<u64>,
 }
 
 impl Default for OverlayState {
@@ -46,11 +48,109 @@ impl Default for OverlayState {
             is_cursor_in_toolbar: false,
             mode_generation: 0,
             display_switch_gen: 0,
+            is_pro_licensed: false,
+            license_expires_at: None,
         }
     }
 }
 
 type SharedOverlayState = Arc<Mutex<OverlayState>>;
+
+#[derive(Serialize, Deserialize)]
+struct PersistedLicenseRecord {
+    active: bool,
+    expires_at_secs: Option<u64>,
+    instance_id: Option<String>,
+    tag: String,
+}
+
+fn compute_license_tag(active: bool, expires_at_secs: Option<u64>, instance_id: Option<&str>) -> String {
+    let payload = format!(
+        "inkova-entitlement-v1:{}:{}:{}",
+        if active { 1 } else { 0 },
+        expires_at_secs.unwrap_or(0),
+        instance_id.unwrap_or("")
+    );
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in payload.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", hash)
+}
+
+fn is_entitlement_active(s: &OverlayState) -> bool {
+    if !s.is_pro_licensed {
+        return false;
+    }
+    if let Some(exp) = s.license_expires_at {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(u64::MAX);
+        if now > exp {
+            return false;
+        }
+    }
+    true
+}
+
+fn license_file_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("license_entitlement.json"))
+}
+
+fn load_persisted_license(app: &tauri::AppHandle, state: &SharedOverlayState) {
+    let Some(path) = license_file_path(app) else { return; };
+    let Ok(raw) = std::fs::read_to_string(path) else { return; };
+    let Ok(rec) = serde_json::from_str::<PersistedLicenseRecord>(&raw) else { return; };
+    let expected = compute_license_tag(rec.active, rec.expires_at_secs, rec.instance_id.as_deref());
+    if rec.tag != expected {
+        return;
+    }
+    if let Ok(mut s) = state.lock() {
+        s.is_pro_licensed = rec.active;
+        s.license_expires_at = rec.expires_at_secs;
+    }
+}
+
+#[tauri::command]
+fn get_license_entitlement(state: tauri::State<'_, SharedOverlayState>) -> bool {
+    state.lock().map(|s| is_entitlement_active(&s)).unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_license_entitlement(
+    state: tauri::State<'_, SharedOverlayState>,
+    app: tauri::AppHandle,
+    active: bool,
+    expires_at_secs: Option<u64>,
+    instance_id: Option<String>,
+) -> Result<(), String> {
+    if let Ok(mut s) = state.lock() {
+        s.is_pro_licensed = active;
+        s.license_expires_at = expires_at_secs;
+    }
+    if let Some(path) = license_file_path(&app) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if !active {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            let tag = compute_license_tag(active, expires_at_secs, instance_id.as_deref());
+            let rec = PersistedLicenseRecord {
+                active,
+                expires_at_secs,
+                instance_id,
+                tag,
+            };
+            if let Ok(json) = serde_json::to_string(&rec) {
+                let _ = std::fs::write(path, json);
+            }
+        }
+    }
+    Ok(())
+}
 
 #[tauri::command]
 async fn save_snapshot_native(
@@ -59,6 +159,21 @@ async fn save_snapshot_native(
     data: Vec<u8>,
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
+
+    static SNAPSHOT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+    if SNAPSHOT_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Snapshot save already in progress".to_string());
+    }
+    struct SnapshotGuard;
+    impl Drop for SnapshotGuard {
+        fn drop(&mut self) {
+            SNAPSHOT_IN_PROGRESS.store(false, Ordering::SeqCst);
+        }
+    }
+    let _snapshot_guard = SnapshotGuard;
 
     // Bound payload size: between 1 byte and 64 MB
     if data.is_empty() || data.len() > 64 * 1024 * 1024 {
@@ -145,6 +260,13 @@ async fn save_snapshot_native(
         return Err(format!("Failed to write snapshot file: {}", e));
     }
     drop(temp_file);
+
+    if let Ok(meta) = std::fs::symlink_metadata(&file_path) {
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err("Cannot overwrite directories or symlinks".to_string());
+        }
+    }
 
     if let Err(e) = std::fs::rename(&temp_path, &file_path) {
         let _ = std::fs::remove_file(&temp_path);
@@ -322,10 +444,40 @@ fn set_toolbar_drag_state(
 }
 
 #[tauri::command]
+fn set_toolbar_hover(
+    state: tauri::State<'_, SharedOverlayState>,
+    app: tauri::AppHandle,
+    hovered: bool,
+) {
+    let should_ignore = if let Ok(mut s) = state.lock() {
+        if !s.is_glass_mode || s.is_dragging {
+            return;
+        }
+        s.is_cursor_in_toolbar = hovered;
+        s.mode_generation = s.mode_generation.wrapping_add(1);
+        !hovered
+    } else {
+        return;
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_ignore_cursor_events(should_ignore);
+    }
+}
+
+#[tauri::command]
 fn update_toolbar_bounds(
     state: tauri::State<'_, SharedOverlayState>,
     bounds: Rect,
 ) {
+    if !bounds.x.is_finite()
+        || !bounds.y.is_finite()
+        || !bounds.width.is_finite()
+        || !bounds.height.is_finite()
+        || bounds.width < 0.0
+        || bounds.height < 0.0
+    {
+        return;
+    }
     if let Ok(mut s) = state.lock() {
         s.toolbar_bounds = bounds;
     }
@@ -341,6 +493,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let overlay_state: SharedOverlayState = Arc::new(Mutex::new(OverlayState::default()));
+            load_persisted_license(app.handle(), &overlay_state);
             app.manage(overlay_state.clone());
 
             let toggle_i = MenuItem::with_id(app, "toggle", "Toggle Inkova (Show / Hide)", true, None::<&str>)?;
@@ -536,11 +689,16 @@ pub fn run() {
                             Some(w) => w,
                             None => continue,
                         };
+                        if !window.is_visible().unwrap_or(false) {
+                            continue;
+                        }
 
                         let win_pos = window.outer_position().unwrap_or(tauri::PhysicalPosition { x: 0, y: 0 });
 
                         let mut pt = POINT { x: 0, y: 0 };
-                        unsafe { GetCursorPos(&mut pt) };
+                        if unsafe { GetCursorPos(&mut pt) } == 0 {
+                            continue;
+                        }
 
                         // Relative physical cursor inside window
                         let px = (pt.x - win_pos.x) as f64;
@@ -554,12 +712,18 @@ pub fn run() {
                             && py <= (bounds.y + bounds.height + pad);
 
                         if in_toolbar != was_in_toolbar {
-                            if let Ok(mut s) = state_clone.lock() {
+                            let apply_ignore = if let Ok(mut s) = state_clone.lock() {
                                 if !s.is_glass_mode || s.is_dragging || s.mode_generation != mode_gen {
-                                    continue;
+                                    None
+                                } else {
+                                    s.is_cursor_in_toolbar = in_toolbar;
+                                    Some(!in_toolbar)
                                 }
-                                s.is_cursor_in_toolbar = in_toolbar;
-                                let _ = window.set_ignore_cursor_events(!in_toolbar);
+                            } else {
+                                None
+                            };
+                            if let Some(ignore) = apply_ignore {
+                                let _ = window.set_ignore_cursor_events(ignore);
                             }
                         }
                     }
@@ -573,8 +737,11 @@ pub fn run() {
             exit_app,
             restart_app,
             set_glass_mode,
+            set_toolbar_hover,
             set_toolbar_drag_state,
             update_toolbar_bounds,
+            get_license_entitlement,
+            set_license_entitlement,
             get_available_displays,
             switch_display,
             switch_to_next_display

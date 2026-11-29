@@ -128,7 +128,9 @@ export class DiagnosticsManager {
     if (this.logs.length > MAX_LOG_ENTRIES) {
       this.logs.shift();
     }
-    this.persistLogs();
+    if (this.optIn) {
+      this.persistLogs();
+    }
 
     // Mirror to dev console for local debugging
     if (level === 'error') {
@@ -158,13 +160,17 @@ export class DiagnosticsManager {
   }
 
   public clearLogs(): void {
-    this.logs = [];
+    this.logs = [{
+      level: 'info',
+      category: 'system',
+      message: 'Diagnostics logs cleared by user',
+      timestamp: new Date().toISOString()
+    }];
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(STORAGE_LOGS_KEY);
       }
     } catch {}
-    this.log('info', 'system', 'Diagnostics logs cleared by user');
   }
 
   public getSystemInfo(): SystemInfo {

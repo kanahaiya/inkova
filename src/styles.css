@@ -96,9 +96,11 @@ canvas {
 .capsule-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
-  height: 42px;
-  padding: 0 8px;
+  min-height: 42px;
+  max-width: calc(100vw - 16px);
+  padding: 2px 8px;
   background: var(--bg-glass);
   backdrop-filter: blur(28px) saturate(180%);
   -webkit-backdrop-filter: blur(28px) saturate(180%);
@@ -144,7 +146,7 @@ canvas {
 }
 
 .grip-dots {
-  color: rgba(255, 255, 255, 0.3);
+  color: rgba(255, 255, 255, 0.55);
   font-size: 10px;
   letter-spacing: -1px;
   font-weight: bold;
@@ -246,7 +248,7 @@ canvas {
   font-size: 7.5px;
   font-weight: 600;
   line-height: 1;
-  color: rgba(255, 255, 255, 0.35);
+  color: rgba(255, 255, 255, 0.72);
   pointer-events: none;
   text-transform: uppercase;
   font-family: inherit;
@@ -403,6 +405,12 @@ canvas {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.custom-color-btn-compact:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 50%;
 }
 
 .custom-color-btn-compact input {
@@ -1430,8 +1438,12 @@ canvas {
   animation: textPopIn 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.canvas-text-input.light-bg {
+  background: rgba(248, 250, 252, 0.96);
+}
+
 .canvas-text-input::placeholder {
-  color: rgba(148, 163, 184, 0.65);
+  color: #94a3b8;
   font-size: 13px;
   font-weight: 400;
 }
@@ -1595,7 +1607,7 @@ canvas {
 }
 
 .diag-empty-logs {
-  color: #64748b;
+  color: #94a3b8;
   font-style: italic;
   padding: 16px;
   text-align: center;
@@ -1639,7 +1651,7 @@ canvas {
 }
 
 .diag-time {
-  color: #64748b;
+  color: #94a3b8;
   font-size: 10px;
   flex-shrink: 0;
 }
@@ -1896,7 +1908,7 @@ canvas {
 
 .license-demo-tip {
   font-size: 11px;
-  color: #64748b;
+  color: #94a3b8;
   font-style: italic;
 }
 
@@ -1973,7 +1985,7 @@ canvas {
 
 
 
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
 
 /* Preserve native keyboard semantics without introducing browser button chrome. */

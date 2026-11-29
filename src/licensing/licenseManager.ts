@@ -36,6 +36,32 @@ export class LicenseManager {
     return LicenseManager.instance;
   }
 
+  private computeIntegrity(data: LicenseData): string {
+    const payload = `inkova-lic-v1:${data.isPro ? 1 : 0}:${data.licenseKey ?? ''}:${data.instanceId ?? ''}:${data.expiresAt ?? ''}`;
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < payload.length; i++) {
+      hash ^= payload.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+  }
+
+  private syncNativeEntitlement(): void {
+    try {
+      if (typeof window !== 'undefined' && typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
+        const expMs = this.state.expiresAt ? Date.parse(this.state.expiresAt) : NaN;
+        const expiresAtSecs = Number.isFinite(expMs) ? Math.floor(expMs / 1000) : null;
+        void import('@tauri-apps/api/core')
+          .then(({ invoke }) => invoke('set_license_entitlement', {
+            active: this.isPro(),
+            expiresAtSecs,
+            instanceId: this.state.instanceId
+          }))
+          .catch(() => {});
+      }
+    } catch {}
+  }
+
   private loadFromStorage(): void {
     try {
       if (typeof localStorage !== 'undefined') {
@@ -43,16 +69,21 @@ export class LicenseManager {
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            this.state = {
+            const candidate: LicenseData = {
               ...this.state,
               isPro: parsed.isPro === true,
               licenseKey: typeof parsed.licenseKey === 'string' ? parsed.licenseKey : null,
               instanceId: typeof parsed.instanceId === 'string' ? parsed.instanceId : null,
-              userEmail: typeof parsed.userEmail === 'string' ? parsed.userEmail : null,
-              userName: typeof parsed.userName === 'string' ? parsed.userName : null,
+              userEmail: null,
+              userName: null,
               activatedAt: typeof parsed.activatedAt === 'string' ? parsed.activatedAt : null,
               expiresAt: typeof parsed.expiresAt === 'string' ? parsed.expiresAt : null
             };
+            if (typeof parsed.integrity !== 'string' || parsed.integrity !== this.computeIntegrity(candidate)) {
+              localStorage.removeItem(STORAGE_KEY);
+              return;
+            }
+            this.state = candidate;
           }
         }
       }
@@ -64,22 +95,39 @@ export class LicenseManager {
   private saveToStorage(): void {
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
+        const persisted = {
+          ...this.state,
+          userEmail: null,
+          userName: null,
+          integrity: this.computeIntegrity(this.state)
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
       }
     } catch (e) {
       console.warn('LicenseManager: Failed to save to localStorage:', e);
     }
+    this.syncNativeEntitlement();
   }
 
   public getState(): LicenseData {
     return { ...this.state };
   }
 
+  public getMaskedLicenseKey(): string | null {
+    const k = this.state.licenseKey;
+    if (!k) return null;
+    if (k.length <= 8) return '****';
+    return `${k.slice(0, 4)}-${'*'.repeat(Math.max(4, k.length - 8))}-${k.slice(-4)}`;
+  }
+
   public isPro(): boolean {
     const expiry = this.state.expiresAt;
+    if (expiry && (!Number.isFinite(Date.parse(expiry)) || Date.parse(expiry) <= Date.now())) {
+      this.reset();
+      return false;
+    }
     return this.state.isPro === true && !!this.state.licenseKey && !!this.state.instanceId
-      && !['INKOVA-PRO-DEMO', 'DEMO-PRO-TEST-KEY'].includes(this.state.licenseKey.toUpperCase())
-      && (!expiry || (Number.isFinite(Date.parse(expiry)) && Date.parse(expiry) > Date.now()));
+      && !['INKOVA-PRO-DEMO', 'DEMO-PRO-TEST-KEY'].includes(this.state.licenseKey.toUpperCase());
   }
 
   public isToolLocked(toolId: string): boolean {
@@ -127,11 +175,25 @@ export class LicenseManager {
         body: body.toString()
       });
 
+      const contentType = res.headers?.get?.('content-type');
+      if (contentType && !contentType.toLowerCase().includes('application/json')) {
+        return { success: false, message: 'Unexpected response from license server. Please try again.' };
+      }
+
       const data = await res.json();
 
       if (!res.ok || data.error) {
-        const errorMsg = data.error || data.message || 'License activation failed. Please check your key.';
+        const errorMsg = typeof data.error === 'string' ? data.error : (typeof data.message === 'string' ? data.message : 'License activation failed. Please check your key.');
         return { success: false, message: errorMsg };
+      }
+
+      const expectedStoreId = Number((import.meta as any).env?.VITE_LS_STORE_ID);
+      const expectedProductId = Number((import.meta as any).env?.VITE_LS_PRODUCT_ID);
+      if (Number.isFinite(expectedStoreId) && expectedStoreId > 0 && data.meta?.store_id !== expectedStoreId) {
+        return { success: false, message: 'License key is not valid for Inkova Pro.' };
+      }
+      if (Number.isFinite(expectedProductId) && expectedProductId > 0 && data.meta?.product_id !== expectedProductId) {
+        return { success: false, message: 'License key is not valid for this product.' };
       }
 
       if (data.activated === true && typeof data.instance?.id === 'string' && data.instance.id
@@ -141,8 +203,8 @@ export class LicenseManager {
           isPro: true,
           licenseKey: key,
           instanceId: data.instance?.id || null,
-          userEmail: data.meta?.customer_email || data.meta?.user_email || null,
-          userName: data.meta?.customer_name || data.meta?.user_name || null,
+          userEmail: null,
+          userName: null,
           activatedAt: new Date().toISOString(),
           expiresAt: data.license_key?.expires_at || null
         };
@@ -151,10 +213,10 @@ export class LicenseManager {
       } else {
         return { success: false, message: data.message || 'License key could not be activated.' };
       }
-    } catch (err: any) {
+    } catch {
       return {
         success: false,
-        message: `Connection error: ${err.message || 'Unable to contact license server. Check your internet connection.'}`
+        message: 'Unable to contact license server. Check your internet connection.'
       };
     }
   }
@@ -184,7 +246,9 @@ export class LicenseManager {
           body: body.toString()
         });
         const data = await response.json();
-        if (!response.ok || data.deactivated !== true) {
+        const errText = String(data?.error || data?.message || '').toLowerCase();
+        const alreadyReleased = response.status === 404 || errText.includes('not found') || errText.includes('already deactivated');
+        if ((!response.ok || data.deactivated !== true) && !alreadyReleased) {
           return { success: false, message: 'Could not release this device. Your license has been kept; please retry.' };
         }
       }
@@ -211,5 +275,6 @@ export class LicenseManager {
         localStorage.removeItem(STORAGE_KEY);
       }
     } catch {}
+    this.syncNativeEntitlement();
   }
 }

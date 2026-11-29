@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn().mockResolvedValue(() => {})
+  listen: vi.fn().mockResolvedValue(() => { })
 }));
 
 const { mockUpdaterCheck, mockWebviewListeners } = vi.hoisted(() => ({
@@ -741,6 +741,65 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     } finally {
       delete (window as any).__TAURI_INTERNALS__;
     }
+  });
+
+  it('clamps RadialMenu to viewport, supports keyboard menu selection, prevents 1-pt ghost strokes, traps modal Tab, and cleans up text input on dispose', () => {
+    // 1. RadialMenu viewport clamping & keyboard Arrow/Enter selection
+    app.radialMenu.open(0, 0);
+    const radialEl = document.getElementById('radial-container')!;
+    expect(parseInt(radialEl.style.left, 10)).toBeGreaterThanOrEqual(120);
+    expect(parseInt(radialEl.style.top, 10)).toBeGreaterThanOrEqual(120);
+    expect(radialEl.getAttribute('role')).toBe('menu');
+    expect(app.radialMenu.handleKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }))).toBe(true);
+    expect(app.radialMenu.handleKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }))).toBe(true);
+    expect(app.radialMenu.isMenuOpen()).toBe(false);
+
+    // 2. Escape when modal is closed does not steal focus to #btn-help
+    app.setGlassState(false);
+    (document.body as HTMLElement).focus();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(document.activeElement?.id).not.toBe('btn-help');
+
+    // 3. Escape with open toolbar popover closes only popover without exiting Glass mode
+    app.setGlassState(true);
+    document.getElementById('btn-style-popover')!.click();
+    expect(document.getElementById('style-popover')!.classList.contains('open')).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(document.getElementById('style-popover')!.classList.contains('open')).toBe(false);
+    expect(app.state.isGlassMode).toBe(true);
+
+    // 4. Single-click with 2-point shape tools does not commit invisible ghost strokes
+    app.setGlassState(false);
+    app.state.currentTool = 'rect';
+    const beforeCount = app.engine.getStrokes().length;
+    const canvas = document.getElementById('main-canvas')!;
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 21, clientX: 50, clientY: 50, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 21, clientX: 50, clientY: 50 }));
+    expect(app.engine.getStrokes().length).toBe(beforeCount);
+
+    // 5. Modal Tab focus trap wraps inside #help-modal and .keybind-btn has persistent id
+    document.getElementById('btn-help')!.click();
+    const modal = document.getElementById('help-modal')!;
+    const keybindBtn = modal.querySelector('.keybind-btn');
+    expect(keybindBtn?.id).toMatch(/^keybind-/);
+    const focusables = Array.from(modal.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), summary, a[href], [tabindex]:not([tabindex="-1"])')).filter(el => !el.closest('[hidden], .hidden'));
+    focusables[focusables.length - 1].focus();
+    modal.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(focusables[0]);
+    app.closeHelpModal();
+
+    // 6. Active .canvas-text-input with dark ink uses light-bg and is removed without commit on dispose
+    app.state.currentTool = 'text';
+    app.state.activeColor = '#09090b';
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 22, clientX: 100, clientY: 100, bubbles: true }));
+    const textInput = document.querySelector('.canvas-text-input') as HTMLInputElement;
+    expect(textInput).not.toBeNull();
+    expect(textInput.classList.contains('light-bg')).toBe(true);
+    textInput.value = 'Unsaved note';
+    const strokesBeforeDispose = app.engine.getStrokes().length;
+    app.dispose();
+    expect(document.querySelector('.canvas-text-input')).toBeNull();
+    expect(app.engine.getStrokes().length).toBe(strokesBeforeDispose);
   });
 
 });

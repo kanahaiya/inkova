@@ -173,7 +173,6 @@ export class Toolbar {
     const isNowVertical = this.orientation !== 'vertical';
     this.orientation = isNowVertical ? 'vertical' : 'horizontal';
     this.state.toolbarOrientation = this.orientation;
-    this.onStateChange(this.state);
     this.activePopover = null;
 
     const screenW = window.innerWidth;
@@ -209,8 +208,8 @@ export class Toolbar {
   private initGlobalClick() {
     this.scope.listen(window, 'mousedown', (e) => {
       if (!this.activePopover) return;
-      const target = e.target as HTMLElement;
-      if (!target.closest('#toolbar-container')) {
+      const target = e.target;
+      if (!(target instanceof Element) || !target.closest('#toolbar-container')) {
         this.activePopover = null;
         this.render();
       }
@@ -218,6 +217,8 @@ export class Toolbar {
 
     this.scope.listen(window, 'keydown', (e) => {
       if (e.key === 'Escape' && this.activePopover) {
+        e.preventDefault();
+        e.stopPropagation();
         this.activePopover = null;
         this.render();
       }
@@ -237,9 +238,12 @@ export class Toolbar {
     this.applyPosition();
     for (const button of this.container.querySelectorAll<HTMLButtonElement>('button[title]')) {
       button.setAttribute('aria-label', button.title);
-      if (button.classList.contains('tool-capsule-btn') || button.id === 'btn-glass') {
+      if (button.classList.contains('tool-capsule-btn') || button.id === 'btn-glass' || button.classList.contains('color-swatch-compact')) {
         button.setAttribute('aria-pressed', String(button.classList.contains('active')));
       }
+    }
+    for (const button of this.container.querySelectorAll<HTMLButtonElement>('.backdrop-option-btn')) {
+      button.setAttribute('aria-pressed', String(button.classList.contains('active')));
     }
     if (focusedId || focusedTool) {
       const controls = Array.from(this.container.querySelectorAll<HTMLElement>('button'));
@@ -284,11 +288,11 @@ export class Toolbar {
 
     this.container.innerHTML = `
       <!-- Capsule Shell -->
-      <div class="capsule-bar">
+      <div class="capsule-bar" role="toolbar" aria-label="Inkova annotation tools">
         <!-- Section 1: Logo & Drag Handle -->
         <div class="capsule-group drag-handle" title="Drag to reposition • Click 💎 to Collapse">
-          <button type="button" class="app-logo" id="btn-diamond-toggle" title="Click to Collapse Toolbar">💎</button>
-          <span class="grip-dots">⋮⋮</span>
+          <button type="button" class="app-logo" id="btn-diamond-toggle" title="Click to Collapse Toolbar"><span aria-hidden="true">💎</span></button>
+          <span class="grip-dots" aria-hidden="true">⋮⋮</span>
         </div>
 
         <!-- Glass Mode Quick Toggle Pill -->
@@ -310,8 +314,8 @@ export class Toolbar {
             <button class="tool-capsule-btn ${this.state.currentTool === t.tool ? 'active' : ''} ${isLocked ? 'pro-tool' : ''}" 
               data-tool="${t.tool}" 
               title="${t.name}${proBadge} [${sc}]">
-              <span class="tool-icon">${ICONS[t.tool]}</span>
-              <span class="tool-keycap">${keycap}</span>
+              <span class="tool-icon" aria-hidden="true">${ICONS[t.tool]}</span>
+              <span class="tool-keycap" aria-hidden="true">${keycap}</span>
             </button>
           `;
     }).join('')}
@@ -335,10 +339,10 @@ export class Toolbar {
 
         <!-- Section 4: Style Trigger Pill (Color & Width Popover) -->
         <div class="popover-wrapper">
-          <button class="style-trigger-btn ${this.activePopover === 'style' ? 'popover-open' : ''}" id="btn-style-popover" title="Color & Stroke Settings">
+          <button class="style-trigger-btn ${this.activePopover === 'style' ? 'popover-open' : ''}" id="btn-style-popover" aria-expanded="${this.activePopover === 'style'}" aria-controls="style-popover" title="Color & Stroke Settings">
             <span class="color-dot-indicator" style="background-color: ${this.state.activeColor};"></span>
             <span class="stroke-num">${this.state.activeWidth}px</span>
-            <span class="chevron-arrow">${ICONS.chevron}</span>
+            <span class="chevron-arrow" aria-hidden="true">${ICONS.chevron}</span>
           </button>
 
           <!-- Style Popover Floating Menu -->
@@ -352,13 +356,13 @@ export class Toolbar {
                   title="${c.name}"></button>
               `).join('')}
               <label class="custom-color-btn-compact" title="Custom Color Picker">
-                <input type="color" id="custom-color-input" value="${this.state.activeColor}" />
-                <span class="color-wheel-compact">🎨</span>
+                <input type="color" id="custom-color-input" aria-label="Custom color picker" value="${this.state.activeColor}" />
+                <span class="color-wheel-compact" aria-hidden="true">🎨</span>
               </label>
             </div>
             <div class="stroke-slider-row">
-              <span class="stroke-preview-circle" style="width: ${Math.max(6, Math.min(24, this.state.activeWidth))}px; height: ${Math.max(6, Math.min(24, this.state.activeWidth))}px; background: ${this.state.activeColor};"></span>
-              <input type="range" id="size-slider" min="${STROKE_WIDTH_MIN}" max="${STROKE_WIDTH_MAX}" value="${this.state.activeWidth}" />
+              <span class="stroke-preview-circle" aria-hidden="true" style="width: ${Math.max(6, Math.min(24, this.state.activeWidth))}px; height: ${Math.max(6, Math.min(24, this.state.activeWidth))}px; background: ${this.state.activeColor};"></span>
+              <input type="range" id="size-slider" aria-label="Stroke width" aria-valuetext="${this.state.activeWidth}px" min="${STROKE_WIDTH_MIN}" max="${STROKE_WIDTH_MAX}" value="${this.state.activeWidth}" />
               <span class="stroke-label">${this.state.activeWidth}px</span>
             </div>
           </div>
@@ -366,10 +370,10 @@ export class Toolbar {
 
         <!-- Section 5: Canvas Backdrop Switcher Popover -->
         <div class="popover-wrapper">
-          <button class="backdrop-trigger-btn ${this.activePopover === 'backdrop' ? 'popover-open' : ''}" id="btn-backdrop-popover" title="Canvas Backdrop [Transparent / Whiteboard / Blackboard / Grid]">
-            <span class="backdrop-icon">${ICONS.backdrop}</span>
+          <button class="backdrop-trigger-btn ${this.activePopover === 'backdrop' ? 'popover-open' : ''}" id="btn-backdrop-popover" aria-expanded="${this.activePopover === 'backdrop'}" aria-controls="backdrop-popover" title="Canvas Backdrop [Transparent / Whiteboard / Blackboard / Grid]">
+            <span class="backdrop-icon" aria-hidden="true">${ICONS.backdrop}</span>
             <span class="backdrop-name">${backdropLabelMap[this.state.backdrop]}</span>
-            <span class="chevron-arrow">${ICONS.chevron}</span>
+            <span class="chevron-arrow" aria-hidden="true">${ICONS.chevron}</span>
           </button>
 
           <!-- Backdrop Popover Floating Menu -->

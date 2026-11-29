@@ -105,4 +105,36 @@ describe('LicenseManager (Lemon Squeezy Integration)', () => {
     expect(mgr.isPro()).toBe(false);
   });
 
+  it('rejects forged localStorage entitlement without valid integrity digest and masks key', async () => {
+    vi.resetModules();
+    localStorage.setItem('inkova_license_data', JSON.stringify({
+      isPro: true,
+      licenseKey: 'FORGED-KEY-1234',
+      instanceId: 'fake-inst'
+    }));
+    const { LicenseManager: FreshLM } = await import('./licenseManager');
+    const fresh = FreshLM.getInstance();
+    expect(fresh.isPro()).toBe(false);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ activated: true, deactivated: true, instance: { id: 'inst-1' }, license_key: { status: 'active', expires_at: null } })
+    }));
+    await fresh.activate('ABCD-1234-5678-WXYZ');
+    expect(fresh.getMaskedLicenseKey()).toMatch(/^ABCD-\*+-WXYZ$/);
+  });
+
+  it('resets local license cleanly when server returns 404 already-deactivated', async () => {
+    const mgr = LicenseManager.getInstance();
+    await mgr.activate('purchased-key');
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({ error: 'Instance not found' })
+    } as unknown as Response);
+    const res = await mgr.deactivate();
+    expect(res.success).toBe(true);
+    expect(mgr.isPro()).toBe(false);
+  });
+
 });

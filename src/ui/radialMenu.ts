@@ -32,10 +32,12 @@ export class RadialMenu {
 
   private render() {
     this.container.className = 'radial-menu hidden';
+    this.container.setAttribute('role', 'menu');
+    this.container.setAttribute('aria-label', 'Quick tool selector');
     const total = this.options.length;
     const radius = 80;
 
-    let html = `<div class="radial-center"><span>✕</span></div>`;
+    let html = `<div class="radial-center" aria-hidden="true"><span>✕</span></div>`;
 
     this.options.forEach((opt, idx) => {
       const angle = (idx / total) * Math.PI * 2 - Math.PI / 2;
@@ -43,23 +45,56 @@ export class RadialMenu {
       const y = Math.round(Math.sin(angle) * radius);
 
       html += `
-        <div class="radial-item" data-index="${idx}" style="transform: translate(${x}px, ${y}px)">
-          <div class="radial-icon">${opt.icon}</div>
+        <button type="button" class="radial-item" role="menuitem" aria-label="${opt.label}" data-index="${idx}" tabindex="-1" style="transform: translate(${x}px, ${y}px)">
+          <div class="radial-icon" aria-hidden="true">${opt.icon}</div>
           <div class="radial-label">${opt.label}</div>
-        </div>
+        </button>
       `;
     });
 
     this.container.innerHTML = html;
+    this.container.querySelectorAll<HTMLButtonElement>('.radial-item').forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        this.activeIndex = idx;
+        this.close();
+      });
+    });
   }
 
   open(x: number, y: number) {
     this.isOpen = true;
-    this.container.style.left = `${x}px`;
-    this.container.style.top = `${y}px`;
+    const margin = 120;
+    const maxX = Math.max(margin, (typeof window !== 'undefined' ? window.innerWidth : 1920) - margin);
+    const maxY = Math.max(margin, (typeof window !== 'undefined' ? window.innerHeight : 1080) - margin);
+    const clampedX = Math.max(margin, Math.min(maxX, x));
+    const clampedY = Math.max(margin, Math.min(maxY, y));
+    this.container.style.left = `${clampedX}px`;
+    this.container.style.top = `${clampedY}px`;
     this.container.classList.remove('hidden');
     this.activeIndex = -1;
     this.highlightActive();
+  }
+
+  handleKeyDown(e: KeyboardEvent): boolean {
+    if (!this.isOpen) return false;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      this.activeIndex = (this.activeIndex + 1) % this.options.length;
+      this.highlightActive();
+      return true;
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      this.activeIndex = this.activeIndex <= 0 ? this.options.length - 1 : this.activeIndex - 1;
+      this.highlightActive();
+      return true;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      this.close();
+      return true;
+    }
+    return false;
   }
 
   updateCursor(x: number, y: number) {

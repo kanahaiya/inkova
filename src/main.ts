@@ -102,6 +102,8 @@ export class InkovaApp {
   private activePointerId: number | null = null;
   private captureTarget: Element | null = null;
   private toastGeneration = 0;
+  private cancelActiveTextInput: (() => void) | null = null;
+  private activeBlobUrls = new Set<string>();
   private nativeTransition: Promise<void> = Promise.resolve();
   private isDrawing = false;
   private activePoints: Point[] = [];
@@ -123,6 +125,12 @@ export class InkovaApp {
 
   dispose() {
     this.flushPendingSettings();
+    this.cancelActiveTextInput?.();
+    this.cancelActiveTextInput = null;
+    for (const url of this.activeBlobUrls) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    this.activeBlobUrls.clear();
     this.cancelGesture();
     this.cancelShortcutListening();
     this.scope.dispose();
@@ -167,11 +175,11 @@ export class InkovaApp {
   private initDOM() {
     const app = document.getElementById('app')!;
     app.innerHTML = `
-      <canvas id="main-canvas"></canvas>
-      <canvas id="fx-canvas"></canvas>
+      <canvas id="main-canvas" aria-hidden="true"></canvas>
+      <canvas id="fx-canvas" aria-hidden="true"></canvas>
       <div id="radial-container"></div>
       <div id="toolbar-container"></div>
-      <div id="toast" class="toast hidden"></div>
+      <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
       <div id="help-modal" class="help-modal hidden" role="dialog" aria-modal="true" aria-label="Inkova Controls and Settings">
         <div class="help-content" id="modal-container"></div>
       </div>
@@ -241,15 +249,15 @@ export class InkovaApp {
     // Initial synchronization of toolbar bounds to native backend
     this.syncToolbarBounds();
 
-    // Ensure toolbar is always interactive even in Glass Mode (frontend fallback)
-    toolbarContainer.addEventListener('mouseenter', () => {
-      this.setTauriClickThrough(false);
-    });
-    toolbarContainer.addEventListener('mouseleave', () => {
-      if (this.state.isGlassMode) {
-        this.setTauriClickThrough(true);
-      }
-    });
+    // Ensure toolbar is always interactive even in Glass Mode without mutating is_glass_mode
+    const setToolbarHover = (hovered: boolean) => {
+      if (!this.state.isGlassMode || typeof (window as any).__TAURI_INTERNALS__ === 'undefined') return;
+      void import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke('set_toolbar_hover', { hovered }))
+        .catch(() => {});
+    };
+    toolbarContainer.addEventListener('mouseenter', () => setToolbarHover(true));
+    toolbarContainer.addEventListener('mouseleave', () => setToolbarHover(false));
 
     const radialContainer = document.getElementById('radial-container')!;
     this.radialMenu = new RadialMenu(radialContainer, (tool) => {
@@ -305,7 +313,6 @@ export class InkovaApp {
             this.closeHelpModal();
             return;
           }
-          this.closeHelpModal();
           this.radialMenu.cancel();
           if (this.state.isGlassMode) {
             this.setGlassState(false);
@@ -400,6 +407,33 @@ export class InkovaApp {
         this.radialMenu.cancel();
       }
     });
+
+    // Modal Tab focus trap (WCAG 2.4.3 / 2.1.2)
+    const helpModal = document.getElementById('help-modal');
+    if (helpModal) {
+      this.scope.listen(helpModal, 'keydown', (e) => {
+        if (e.key !== 'Tab' || helpModal.classList.contains('hidden')) return;
+        const container = document.getElementById('modal-container');
+        if (!container) return;
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), summary, a[href], [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter(el => !el.closest('[hidden], .hidden'));
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !container.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !container.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      });
+    }
 
     // Listen for tray show/focus event and display change events
     if (typeof (window as any).__TAURI_INTERNALS__ !== 'undefined') {
@@ -593,6 +627,12 @@ export class InkovaApp {
           this.engine.activePreviewStroke.points = this.activePoints;
         }
       }
+      const isTwoPointShape = ['line', 'arrow', 'rect', 'circle', 'blur'].includes(this.engine.activePreviewStroke.type);
+      if (isTwoPointShape && this.engine.activePreviewStroke.points.length < 2) {
+        this.engine.activePreviewStroke = null;
+        this.activePoints = [];
+        return;
+      }
       const finalStroke: Stroke = {
         id: crypto.randomUUID(),
         type: this.engine.activePreviewStroke.type,
@@ -651,8 +691,19 @@ export class InkovaApp {
     input.type = 'text';
     input.className = 'canvas-text-input';
     input.placeholder = 'Type note... (Enter to commit, Esc to cancel)';
+    input.setAttribute('aria-label', 'Canvas text note');
     input.autocomplete = 'off';
     input.spellcheck = false;
+
+    const hex = this.state.activeColor.replace('#', '');
+    if (hex.length === 6) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      if ((0.2126 * r + 0.7152 * g + 0.0722 * b) < 75) {
+        input.classList.add('light-bg');
+      }
+    }
 
     // Boundary clamp to keep input inside viewport
     const clampedX = Math.min(Math.max(16, pt.x), window.innerWidth - 300);
@@ -693,6 +744,16 @@ export class InkovaApp {
       input.remove();
     };
 
+    const cleanupWithoutCommit = () => {
+      isCommitted = true;
+      input.removeEventListener('blur', commit);
+      input.remove();
+      if (this.cancelActiveTextInput === cleanupWithoutCommit) {
+        this.cancelActiveTextInput = null;
+      }
+    };
+    this.cancelActiveTextInput = cleanupWithoutCommit;
+
     input.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') {
@@ -700,9 +761,7 @@ export class InkovaApp {
         commit();
       }
       if (e.key === 'Escape') {
-        isCommitted = true;
-        input.removeEventListener('blur', commit);
-        input.remove();
+        cleanupWithoutCommit();
       }
     });
 
@@ -888,6 +947,7 @@ export class InkovaApp {
         this.showToast(copied ? 'Snapshot saved and copied to clipboard' : 'Snapshot saved; clipboard unavailable');
       } else {
         const url = URL.createObjectURL(blob);
+        this.activeBlobUrls.add(url);
         const a = document.createElement('a');
         a.href = url;
         a.download = filename;
@@ -895,7 +955,10 @@ export class InkovaApp {
         document.body.appendChild(a);
         try { a.click(); } finally {
           a.remove();
-          this.scope.timeout(() => URL.revokeObjectURL(url), 1000);
+          this.scope.timeout(() => {
+            URL.revokeObjectURL(url);
+            this.activeBlobUrls.delete(url);
+          }, 1000);
         }
         if (navigator.clipboard && 'ClipboardItem' in window) {
           try {
@@ -1021,7 +1084,7 @@ export class InkovaApp {
           }
         </div>
         <div class="modal-updater-bar">
-          <span class="updater-status-text">${escapeHtml(this.updateCheckStatus.message || `v${APP_VERSION}`)}</span>
+          <span class="updater-status-text" role="status" aria-live="polite">${escapeHtml(this.updateCheckStatus.message || `v${APP_VERSION}`)}</span>
           ${this.updateCheckStatus.updateAvailable
             ? `<button class="btn-install-update" id="btn-install-update" ${this.updateState === 'installing' || this.updateState === 'installed' ? 'disabled' : ''}>${this.updateState === 'installing' ? 'Installing...' : (this.updateState === 'installed' ? 'Restarting...' : '🚀 Install & Restart')}</button>`
             : `<button class="btn-check-update" id="btn-check-update" ${this.updateCheckStatus.checking ? 'disabled' : ''}>
@@ -1201,6 +1264,8 @@ export class InkovaApp {
               if (btn) btn.innerHTML = originalText;
             }, 2000);
           }
+        } else {
+          this.showToast('Clipboard unavailable; copy manually from diagnostic preview');
         }
       });
 
@@ -1245,6 +1310,7 @@ export class InkovaApp {
           }
         } catch (e) {
           console.warn('Failed to switch display:', e);
+          this.showToast('Failed to switch display');
         }
       });
     });
@@ -1305,7 +1371,7 @@ export class InkovaApp {
       console.warn('Update check failed:', err);
       this.updateCheckStatus = {
         checking: false,
-        message: manual ? 'Up to date or offline' : '',
+        message: manual ? `Update check failed (${err?.message || 'offline or unreachable'})` : '',
         updateAvailable: false
       };
     }
@@ -1353,7 +1419,7 @@ export class InkovaApp {
         <span class="display-bar-title">🖥️ Active Display Screen:</span>
         <div class="display-pills">
           ${this.availableDisplays.map((d) => `
-            <button class="display-pill ${d.is_current ? 'active' : ''}" data-display-id="${d.id}" title="${d.width}×${d.height} @ ${d.scale_factor}x">
+            <button class="display-pill ${d.is_current ? 'active' : ''}" aria-pressed="${d.is_current}" data-display-id="${d.id}" title="${d.width}×${d.height} @ ${d.scale_factor}x">
               ${escapeHtml(d.name)} (${d.width}×${d.height})
             </button>
           `).join('')}
@@ -1413,6 +1479,7 @@ export class InkovaApp {
               <span class="shortcut-name">${item.name}</span>
             </div>
             <button 
+              id="keybind-${item.id}"
               class="keybind-btn ${isListening ? 'listening' : ''}" 
               data-action="${item.id}"
               data-name="${item.name}"
@@ -1768,12 +1835,14 @@ export class InkovaApp {
               type="text" 
               class="license-input" 
               id="input-license-key" 
+              aria-label="License key"
+              aria-describedby="license-feedback"
               placeholder="Paste Lemon Squeezy license key (e.g. 8F4B-XXXX-...)" 
               spellcheck="false" 
             />
             <button class="btn-activate-key" id="btn-activate-license">Activate Pro</button>
           </div>
-          <div class="license-feedback" id="license-feedback"></div>
+          <div class="license-feedback" id="license-feedback" role="alert" aria-live="assertive"></div>
           <div class="license-demo-tip">
             Enter the license key supplied with your purchase.
           </div>
@@ -1888,7 +1957,17 @@ export class InkovaApp {
       this.toastEl.append(' ', button);
     }
     this.toastEl.classList.remove('hidden');
-    this.scope.timeout(() => { if (generation === this.toastGeneration) this.dismissToast(); }, duration);
+    const scheduleDismiss = () => {
+      this.scope.timeout(() => {
+        if (generation !== this.toastGeneration) return;
+        if (this.toastEl.matches(':hover') || this.toastEl.contains(document.activeElement)) {
+          scheduleDismiss();
+          return;
+        }
+        this.dismissToast();
+      }, duration);
+    };
+    scheduleDismiss();
   }
 
   private loadSavedSettings() {

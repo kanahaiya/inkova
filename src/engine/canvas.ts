@@ -217,16 +217,17 @@ export class CanvasEngine {
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(0, 0, w, h);
 
-      // Dot grid
+      // Dot grid (single batched path)
       ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
       const step = 28;
+      ctx.beginPath();
       for (let x = step / 2; x < w; x += step) {
         for (let y = step / 2; y < h; y += step) {
-          ctx.beginPath();
+          ctx.moveTo(x + 1.2, y);
           ctx.arc(x, y, 1.2, 0, Math.PI * 2);
-          ctx.fill();
         }
       }
+      ctx.fill();
     }
   }
 
@@ -420,8 +421,21 @@ export class CanvasEngine {
     if (stroke.points.length === 0) return;
     const w = window.innerWidth;
     const h = window.innerHeight;
+    const pad = stroke.width * 2.2 + 4;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const pt of stroke.points) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    const bx = Math.max(0, Math.floor(minX - pad));
+    const by = Math.max(0, Math.floor(minY - pad));
+    const bw = Math.min(w, Math.ceil(maxX + pad)) - bx;
+    const bh = Math.min(h, Math.ceil(maxY + pad)) - by;
+    if (bw <= 0 || bh <= 0) return;
 
-    this.scratchCtx.clearRect(0, 0, w, h);
+    this.scratchCtx.clearRect(bx, by, bw, bh);
     this.scratchCtx.save();
     this.scratchCtx.strokeStyle = stroke.color;
     this.scratchCtx.lineWidth = stroke.width * 2.2;
@@ -434,7 +448,11 @@ export class CanvasEngine {
 
     ctx.save();
     ctx.globalAlpha = stroke.alpha ?? 0.38;
-    ctx.drawImage(this.scratchCanvas, 0, 0, w, h);
+    ctx.drawImage(
+      this.scratchCanvas,
+      bx * this.dpr, by * this.dpr, bw * this.dpr, bh * this.dpr,
+      bx, by, bw, bh
+    );
     ctx.restore();
   }
 
@@ -693,6 +711,20 @@ export class CanvasEngine {
     const pts = stroke.points;
     if (pts.length === 0) return false;
 
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const pt of pts) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    if (stroke.type !== 'text') {
+      const bboxPad = hitThreshold + (stroke.type === 'arrow' ? renderedWidth * 3 : 0) + (stroke.type === 'step' ? 20 : 0);
+      if (p.x < minX - bboxPad || p.x > maxX + bboxPad || p.y < minY - bboxPad || p.y > maxY + bboxPad) {
+        return false;
+      }
+    }
+
     // Text note: hit-test measured pill bounds
     if (stroke.type === 'text' && stroke.text) {
       const box = this.getTextBounds(this.mainCtx, stroke);
@@ -890,11 +922,19 @@ export class CanvasEngine {
 
     // 5. Magnifier Loupe Zoom
     if (this._activeZoom && this.cursorPoint.x >= 0) {
-      this.renderLoupe(ctx);
+      this.renderLoupe(ctx, now);
     }
 
-    if (this.isLoopRunning) {
+    const needsContinuousAnimation =
+      this.laserStrokes.length > 0 ||
+      this.laserPoints.length > 0 ||
+      (this.isLaserToolActive && this.cursorPoint.x >= 0 && !this.activeLaserStroke);
+
+    if (this.isLoopRunning && needsContinuousAnimation) {
       this.frameId = requestAnimationFrame(this.boundFrame);
+    } else {
+      this.isLoopRunning = false;
+      this.frameId = 0;
     }
   }
 
@@ -929,7 +969,7 @@ export class CanvasEngine {
     ctx.restore();
   }
 
-  private renderLoupe(ctx: CanvasRenderingContext2D) {
+  private renderLoupe(ctx: CanvasRenderingContext2D, now = performance.now()) {
     const size = 160;
     const zoom = 2;
     const x = this.cursorPoint.x;
@@ -945,18 +985,37 @@ export class CanvasEngine {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(x - size / 2, y - size / 2, size, size);
 
-    // Draw magnified mainCanvas content
-    ctx.drawImage(
-      this.mainCanvas,
-      (x - size / (2 * zoom)) * this.dpr,
-      (y - size / (2 * zoom)) * this.dpr,
-      (size / zoom) * this.dpr,
-      (size / zoom) * this.dpr,
-      x - size / 2,
-      y - size / 2,
-      size,
-      size
-    );
+    // Draw magnified mainCanvas content with edge clamping so screen borders never stretch
+    const srcHalf = size / (2 * zoom);
+    const rawSx = (x - srcHalf) * this.dpr;
+    const rawSy = (y - srcHalf) * this.dpr;
+    const rawSw = (size / zoom) * this.dpr;
+    const rawSh = (size / zoom) * this.dpr;
+
+    const clampedSx = Math.max(0, rawSx);
+    const clampedSy = Math.max(0, rawSy);
+    const clampedRight = Math.min(this.mainCanvas.width, rawSx + rawSw);
+    const clampedBottom = Math.min(this.mainCanvas.height, rawSy + rawSh);
+    const clampedSw = clampedRight - clampedSx;
+    const clampedSh = clampedBottom - clampedSy;
+
+    if (clampedSw > 0 && clampedSh > 0 && rawSw > 0 && rawSh > 0) {
+      const dx = (x - size / 2) + ((clampedSx - rawSx) / rawSw) * size;
+      const dy = (y - size / 2) + ((clampedSy - rawSy) / rawSh) * size;
+      const dw = (clampedSw / rawSw) * size;
+      const dh = (clampedSh / rawSh) * size;
+      ctx.drawImage(
+        this.mainCanvas,
+        clampedSx,
+        clampedSy,
+        clampedSw,
+        clampedSh,
+        dx,
+        dy,
+        dw,
+        dh
+      );
+    }
 
     // Composite live preview stroke and laser trails inside the magnified lens (N03)
     if (this._activePreviewStroke || this.laserStrokes.length > 0) {
@@ -968,7 +1027,7 @@ export class CanvasEngine {
         this.renderSingleStroke(ctx, this._activePreviewStroke);
       }
       if (this.laserStrokes.length > 0) {
-        this.renderLaserTrail(ctx, performance.now());
+        this.renderLaserTrail(ctx, now);
       }
       ctx.restore();
     }

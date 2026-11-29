@@ -2,8 +2,8 @@
 
 **Date:** 29 November 2026  
 **Branch:** `codex/bug-iteration-2`  
-**Frontend Build:** `npm run build` (`tsc && vite build`) — **0 errors, 0 warnings** (386ms; main JS 127.65 kB / 32.31 kB gzip + hidden `.map` sourcemaps)  
-**Automated Test Suite:** `npm test` — **113/113 tests passed across 12 files** (happy-dom + Canvas/Tauri mocks; does not certify native Windows execution)
+**Frontend Build:** `npm run build` (`tsc && vite build`) — **0 errors, 0 warnings** (main JS + CSS + hidden `.map` sourcemaps)  
+**Automated Test Suite:** `npm test` — **121/121 tests passed across 13 files** (happy-dom + Canvas/Tauri mocks; does not certify native Windows execution)
 
 ---
 
@@ -41,6 +41,9 @@ All **13 local engineering defects (`I8-01`–`I8-13`)** and **1 instrumented wo
 | **V01** | P1 | Closing modal while holding Space switched Glass→Draw on release | **Fixed & tested** | `onTemporaryGlass(false)` returns early if `preSpaceGlass` was already consumed (`e2e.test.ts`) |
 | **V02** | P2 | `dispose()` / `handleQuit()` cancelled debounced `saveSettings` without flushing | **Fixed & tested** | `flushPendingSettings()` flushes synchronously on `dispose()` and `handleQuit()` (`e2e.test.ts`) |
 | **V03** | P2 | Native tray Quit bypassed `flushPendingSettings()` | **Fixed in Rust & frontend (CI pending)** | Tray `"quit"` emits `"quit-requested"` with 350ms fallback `exit(0)` (`lib.rs`); `main.ts` flushes on `beforeunload`, `pagehide`, `handleQuit()`, and `'quit-requested'` (`e2e.test.ts`) |
+| **ECC-SEC** | High/Med | Licensing integrity/product binding (`L01`–`L05`), CSP, capabilities, `sanitizeDiagnostics` & telemetry opt-out | **Fixed & tested (Rust CI pending)** | Integrity-checked `localStorage` + Rust `set_license_entitlement`/`get_license_entitlement`, optional `VITE_LS_STORE_ID`/`PRODUCT_ID`, 404 deactivation reset, tightened CSP/capabilities, space-safe path & token redaction (`licenseManager.test.ts`, `sanitize.test.ts`) |
+| **ECC-REL/PERF** | High/Med | Glass-mode toolbar hover lockup, loupe edge clipping, `GetCursorPos` check, RadialMenu clamp, 1-pt ghost strokes, idle `rAF` & grid/eraser perf | **Fixed & tested (Rust CI pending)** | Dedicated `set_toolbar_hover` command, loupe source clamping, `GetCursorPos`/visibility/lock-drop fixes, viewport-clamped `RadialMenu`, 2-pt shape guard, batched grid & static FX idle stop (`e2e.test.ts`, `toolbar.test.ts`, `canvas.test.ts`) |
+| **ECC-A11Y** | Crit/High | Modal Tab focus trap, RadialMenu keyboard/ARIA, custom color focus ring, input labels, `aria-live`, keybind focus, contrast & zoom wrap | **Fixed & tested** | Tab focus trap, `role="menu"`/`menuitem` + Arrow/Enter nav, `:has(input:focus-visible)`, `aria-label`/`aria-live`/`aria-expanded`/`aria-pressed`, `light-bg` dark-ink input, raised contrast (`e2e.test.ts`, `toolbar.test.ts`) |
 
 ---
 

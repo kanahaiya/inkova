@@ -42,4 +42,33 @@ describe('diagnostic data recovery', () => {
     expect(() => JSON.parse(manager.exportDiagnostics())).not.toThrow();
     localStorage.clear();
   });
+
+  it('redacts paths with spaces, cloud/git tokens, extra sensitive keys, and respects opt-out/clearLogs', async () => {
+    const synthGh = ['ghp', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'].join('_');
+    const synthAws = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+    const synthStripe = ['sk', 'live', '1234567890abcdefghijklmnop'].join('_');
+    const sanitized = sanitizeDiagnostics({
+      userName: 'Jane Doe',
+      instanceId: 'inst-999',
+      private_key: 'abc',
+      msg: `C:\\Users\\John Doe\\AppData\\inkova ${synthGh} ${synthAws} ${synthStripe}`
+    }) as Record<string, string>;
+    expect(sanitized.userName).toBe('[redacted]');
+    expect(sanitized.instanceId).toBe('[redacted]');
+    expect(sanitized.private_key).toBe('[redacted]');
+    expect(sanitized.msg).not.toContain('John Doe');
+    expect(sanitized.msg).not.toContain('AKIAIOSFODNN7EXAMPLE');
+    expect(sanitized.msg).not.toContain('ghp_');
+    expect(sanitized.msg).not.toContain('sk_live_');
+
+    vi.resetModules();
+    localStorage.clear();
+    const { DiagnosticsManager } = await import('./telemetry');
+    const mgr = DiagnosticsManager.getInstance();
+    mgr.setTelemetryOptIn(false);
+    mgr.clearLogs();
+    expect(localStorage.getItem('inkova_diagnostics_logs')).toBeNull();
+    mgr.log('info', 'ui', 'should not persist when opted out');
+    expect(localStorage.getItem('inkova_diagnostics_logs')).toBeNull();
+  });
 });
