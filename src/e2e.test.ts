@@ -20,8 +20,21 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn().mockResolvedValue(() => {})
 }));
 
-const { mockUpdaterCheck } = vi.hoisted(() => ({
-  mockUpdaterCheck: vi.fn().mockResolvedValue(null)
+const { mockUpdaterCheck, mockWebviewListeners } = vi.hoisted(() => ({
+  mockUpdaterCheck: vi.fn().mockResolvedValue(null),
+  mockWebviewListeners: {} as Record<string, () => void>
+}));
+
+vi.mock('@tauri-apps/api/webviewWindow', () => ({
+  getCurrentWebviewWindow: () => ({
+    listen: vi.fn((event: string, cb: () => void) => {
+      mockWebviewListeners[event] = cb;
+      return Promise.resolve(() => {
+        delete mockWebviewListeners[event];
+      });
+    }),
+    close: vi.fn().mockResolvedValue(undefined)
+  })
 }));
 
 vi.mock('@tauri-apps/plugin-updater', () => ({
@@ -616,6 +629,118 @@ describe('Inkova End-to-End Application Workflow Tests', () => {
     app.dispose();
     const saved = JSON.parse(localStorage.getItem('inkova_settings') || '{}');
     expect(saved.activeWidth).toBe(22);
+  });
+
+  it('flushes debounced settings on beforeunload, pagehide, handleQuit, and Tauri quit-requested (V03)', async () => {
+    const core = await import('@tauri-apps/api/core');
+    const invokeMock = vi.mocked(core.invoke);
+    invokeMock.mockClear();
+
+    // 1. beforeunload flushes pending debounced settings
+    const slider = document.getElementById('size-slider') as HTMLInputElement;
+    slider.value = '19';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(JSON.parse(localStorage.getItem('inkova_settings') || '{}').activeWidth).toBe(19);
+
+    // 2. pagehide flushes pending debounced settings
+    slider.value = '27';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    window.dispatchEvent(new Event('pagehide'));
+    expect(JSON.parse(localStorage.getItem('inkova_settings') || '{}').activeWidth).toBe(27);
+
+    // 3. handleQuit flushes pending settings and invokes exit_app in Tauri
+    (window as any).__TAURI_INTERNALS__ = {};
+    try {
+      slider.value = '31';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      await app.handleQuit();
+      expect(JSON.parse(localStorage.getItem('inkova_settings') || '{}').activeWidth).toBe(31);
+      expect(invokeMock).toHaveBeenCalledWith('exit_app');
+    } finally {
+      delete (window as any).__TAURI_INTERNALS__;
+    }
+
+    // 4. Tauri quit-requested event triggers handleQuit and flushes settings
+    for (const k of Object.keys(mockWebviewListeners)) delete mockWebviewListeners[k];
+    (window as any).__TAURI_INTERNALS__ = {};
+    let tauriApp: any;
+    try {
+      tauriApp = new InkovaApp();
+      await vi.waitFor(() => {
+        expect(typeof mockWebviewListeners['quit-requested']).toBe('function');
+      });
+      invokeMock.mockClear();
+      const tauriSlider = document.getElementById('size-slider') as HTMLInputElement;
+      tauriSlider.value = '25';
+      tauriSlider.dispatchEvent(new Event('input', { bubbles: true }));
+      mockWebviewListeners['quit-requested']();
+      await vi.waitFor(() => {
+        expect(invokeMock).toHaveBeenCalledWith('exit_app');
+      });
+      expect(JSON.parse(localStorage.getItem('inkova_settings') || '{}').activeWidth).toBe(25);
+    } finally {
+      tauriApp?.dispose();
+      delete (window as any).__TAURI_INTERNALS__;
+    }
+  });
+
+  it('covers step badges, backdrop cycling, Pro spotlight/zoom, Tab radial menu, and display switch', async () => {
+    const core = await import('@tauri-apps/api/core');
+    const invokeMock = vi.mocked(core.invoke);
+    vi.spyOn(app.license, 'isPro').mockReturnValue(true);
+
+    // 1. Step badge placement increments counter; right-click decrements with floor 1
+    app.state.isGlassMode = false;
+    app.state.currentTool = 'step';
+    expect(app.state.stepCounter).toBe(1);
+    const canvas = document.getElementById('main-canvas')!;
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 11, clientX: 120, clientY: 140, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 11, clientX: 120, clientY: 140 }));
+    expect(app.state.stepCounter).toBe(2);
+    window.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(app.state.stepCounter).toBe(1);
+    window.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(app.state.stepCounter).toBe(1);
+
+    // 2. Backdrop switching via popover (transparent -> blackboard -> whiteboard -> transparent)
+    const btnBackdropPopover = document.getElementById('btn-backdrop-popover')!;
+    btnBackdropPopover.click();
+    (document.querySelector('.backdrop-option-btn[data-backdrop="blackboard"]') as HTMLElement).click();
+    expect(app.state.backdrop).toBe('blackboard');
+    btnBackdropPopover.click();
+    (document.querySelector('.backdrop-option-btn[data-backdrop="whiteboard"]') as HTMLElement).click();
+    expect(app.state.backdrop).toBe('whiteboard');
+    btnBackdropPopover.click();
+    (document.querySelector('.backdrop-option-btn[data-backdrop="transparent"]') as HTMLElement).click();
+    expect(app.state.backdrop).toBe('transparent');
+
+    // 3. Pro spotlight & zoom toggles
+    document.getElementById('btn-spotlight')!.click();
+    expect(app.state.spotlightEnabled).toBe(true);
+    document.getElementById('btn-zoom')!.click();
+    expect(app.state.zoomEnabled).toBe(true);
+    expect(app.state.spotlightEnabled).toBe(true);
+    document.getElementById('btn-spotlight')!.click();
+    expect(app.state.spotlightEnabled).toBe(false);
+    document.getElementById('btn-zoom')!.click();
+    expect(app.state.zoomEnabled).toBe(false);
+
+    // 4. Tab radial menu open & cancel
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', cancelable: true }));
+    expect(app.radialMenu.isMenuOpen()).toBe(true);
+    app.radialMenu.cancel();
+    expect(app.radialMenu.isMenuOpen()).toBe(false);
+
+    // 5. Display switch invokes switch_to_next_display in Tauri
+    (window as any).__TAURI_INTERNALS__ = {};
+    try {
+      invokeMock.mockClear();
+      await app.handleSwitchNextDisplay();
+      expect(invokeMock).toHaveBeenCalledWith('switch_to_next_display');
+    } finally {
+      delete (window as any).__TAURI_INTERNALS__;
+    }
   });
 
 });

@@ -388,7 +388,16 @@ pub fn run() {
             let tray_result = tray_builder
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "quit" => {
-                        app.exit(0);
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.emit("quit-requested", ());
+                            let app_handle = app.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(350));
+                                app_handle.exit(0);
+                            });
+                        } else {
+                            app.exit(0);
+                        }
                     }
                     "toggle" => {
                         if let Some(window) = app.get_webview_window("main") {

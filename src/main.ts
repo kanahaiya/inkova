@@ -386,6 +386,8 @@ export class InkovaApp {
     });
     this.scope.listen(window, 'blur', () => this.cancelGesture());
     this.scope.listen(window, 'resize', () => this.syncToolbarBounds());
+    this.scope.listen(window, 'beforeunload', () => this.flushPendingSettings());
+    this.scope.listen(window, 'pagehide', () => this.flushPendingSettings());
 
     // Right-click: if step badge, decrement; else cancel radial or erase
     this.scope.listen(window, 'contextmenu', (e) => {
@@ -418,6 +420,9 @@ export class InkovaApp {
             this.toggleHelpModal();
           }
           this.checkForAppUpdates(true);
+        }).then(unlisten => this.scope.add(unlisten)).catch(() => {});
+        win.listen('quit-requested', () => {
+          void this.handleQuit();
         }).then(unlisten => this.scope.add(unlisten)).catch(() => {});
       }).catch(() => {});
     }
