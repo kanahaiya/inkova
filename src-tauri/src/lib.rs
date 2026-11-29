@@ -398,6 +398,7 @@ pub fn run() {
                                 if let Ok(mut s) = state_for_tray.lock() {
                                     s.is_glass_mode = false;
                                     s.is_cursor_in_toolbar = true;
+                                    s.mode_generation = s.mode_generation.wrapping_add(1);
                                 }
                                 let _ = window.show();
                                 let _ = window.set_ignore_cursor_events(false);
@@ -411,6 +412,7 @@ pub fn run() {
                             if let Ok(mut s) = state_for_tray.lock() {
                                 s.is_glass_mode = false;
                                 s.is_cursor_in_toolbar = true;
+                                s.mode_generation = s.mode_generation.wrapping_add(1);
                             }
                             let _ = window.show();
                             let _ = window.set_ignore_cursor_events(false);
@@ -457,6 +459,7 @@ pub fn run() {
                                     if let Ok(mut s) = state_for_tray_click.lock() {
                                         s.is_glass_mode = false;
                                         s.is_cursor_in_toolbar = true;
+                                        s.mode_generation = s.mode_generation.wrapping_add(1);
                                     }
                                     let _ = window.show();
                                     let _ = window.set_ignore_cursor_events(false);
